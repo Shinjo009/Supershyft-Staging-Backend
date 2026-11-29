@@ -349,6 +349,16 @@ async def check_service_availability(
             results.append({"user_id": user_id, "status": "error", "message": "User not found"})
             continue
 
+        pkg_gender = str(getattr(pkg.gender_suitability, "value", pkg.gender_suitability) or "").strip().lower()
+        user_gender_code = healthians_gender_code(user.gender)
+        if (pkg_gender == "male" and user_gender_code == "F") or (pkg_gender == "female" and user_gender_code == "M"):
+            results.append({
+                "user_id": user_id,
+                "status": "error",
+                "message": f"{pkg.package_name} is for {pkg_gender} customers only. Please choose a package suitable for this member.",
+            })
+            continue
+
         address = address_line.strip()
 
         engagement = Engagement(

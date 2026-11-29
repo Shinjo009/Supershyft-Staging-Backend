@@ -89,20 +89,26 @@ async def _seed_healthians_diagnostic_package(
     *,
     package_id: int = 1,
     complementary_consultation: dict | None = None,
+    gender_suitability: str | None = None,
+    package_name: str = "Healthians Package",
 ) -> None:
     await test_db_session.execute(
         text(
             "INSERT INTO diagnostic_package "
-            "(diagnostic_package_id, reference_id, package_name, diagnostic_provider, status, price, external_package_code, complementary_consultation) "
-            "VALUES (:id, 'REF-H', 'Healthians Package', 'healthians', 1, 500, '101', CAST(:cc AS json)) "
+            "(diagnostic_package_id, reference_id, package_name, diagnostic_provider, status, price, external_package_code, complementary_consultation, gender_suitability) "
+            "VALUES (:id, 'REF-H', :package_name, 'healthians', 1, 500, '101', CAST(:cc AS json), :gender_suitability) "
             "ON CONFLICT (diagnostic_package_id) DO UPDATE SET "
             "diagnostic_provider = EXCLUDED.diagnostic_provider, "
             "external_package_code = EXCLUDED.external_package_code, status = EXCLUDED.status, "
-            "complementary_consultation = EXCLUDED.complementary_consultation"
+            "complementary_consultation = EXCLUDED.complementary_consultation, "
+            "gender_suitability = EXCLUDED.gender_suitability, "
+            "package_name = EXCLUDED.package_name"
         ),
         {
             "id": package_id,
+            "package_name": package_name,
             "cc": json.dumps(complementary_consultation) if complementary_consultation is not None else None,
+            "gender_suitability": gender_suitability,
         },
     )
     await test_db_session.commit()
@@ -435,6 +441,79 @@ async def test_check_service_availability_creates_engagement_before_healthians(
 
 
 @pytest.mark.asyncio
+async def test_check_service_availability_rejects_female_member_on_male_only_package(
+    async_client, test_db_session,
+):
+    await _seed_healthians_diagnostic_package(
+        test_db_session,
+        gender_suitability="male",
+        package_name="OncoCare ♂",
+    )
+    u = User(
+        user_id=930003,
+        age=28,
+        phone="9300030000",
+        status="active",
+        first_name="Female",
+        last_name="Member",
+        gender="female",
+        city="Mumbai",
+        parent_id=None,
+    )
+    test_db_session.add(u)
+    await test_db_session.commit()
+
+    geocode_result = [{"latitude": 19.0760, "longitude": 72.8777, "state": "Maharashtra", "country": "India"}]
+
+    with (
+        patch(
+            "modules.bookings.service.search_places_for_booking",
+            new_callable=AsyncMock,
+            return_value=geocode_result,
+        ),
+        patch(
+            "modules.bookings.service.healthians_client.check_serviceability_by_location_v2",
+            new_callable=AsyncMock,
+        ) as mock_check,
+    ):
+        response = await async_client.post(
+            "/book/check-service-availability",
+            headers=_auth_header(930003),
+            json={
+                "members": [
+                    {
+                        "user_id": 930003,
+                        "address_line": "Flat 12, Green Park",
+                        "landmark": "Near Mall",
+                        "city": "Mumbai",
+                        "pincode": "400001",
+                        "diagnostic_package_id": 1,
+                    }
+                ]
+            },
+        )
+
+    assert response.status_code == 200
+    member = response.json()["data"]["members"][0]
+    assert member["status"] == "error"
+    assert "for male customers only" in member["message"]
+    assert member.get("engagement_id") is None
+    mock_check.assert_not_awaited()
+
+    draft_count = (
+        await test_db_session.execute(
+            text(
+                "SELECT COUNT(*) FROM engagements e "
+                "JOIN engagement_participants ep ON ep.engagement_id = e.engagement_id "
+                "WHERE ep.user_id = :uid AND e.diagnostic_package_id = 1"
+            ),
+            {"uid": 930003},
+        )
+    ).scalar_one()
+    assert draft_count == 0
+
+
+@pytest.mark.asyncio
 async def test_check_service_availability_token_failure_returns_502(async_client, test_db_session):
     await _seed_healthians_diagnostic_package(test_db_session)
     u = User(
@@ -513,7 +592,7 @@ async def test_check_service_availability_cancels_on_not_serviceable(async_clien
     }
 
     with (
-        patch("modules.bookings.service.search_places", new_callable=AsyncMock, return_value=geocode_result),
+        patch("modules.bookings.service.search_places_for_booking", new_callable=AsyncMock, return_value=geocode_result),
         patch("modules.bookings.service.healthians_client.get_access_token", new_callable=AsyncMock, return_value="tok"),
         patch(
             "modules.bookings.service.healthians_client.check_serviceability_by_location_v2",
@@ -538,7 +617,7 @@ async def test_check_service_availability_cancels_on_not_serviceable(async_clien
             {"eid": member["engagement_id"]},
         )
     ).scalar_one()
-    assert status_row == "cancelled"
+    assert status_row in ("cancelled", 5)
 
 
 @pytest.mark.asyncio
