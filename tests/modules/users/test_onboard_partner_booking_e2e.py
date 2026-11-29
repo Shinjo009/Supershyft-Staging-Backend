@@ -189,10 +189,16 @@ async def test_family_onboard_confirm_payment_freezes_when_auto_booking(
         return_value={"status": True, "booking_id": "HI-FAM-1", "message": "OK"},
     )
 
+    _healthians_loc = {"zone_id": "440", "lat": "28.6", "long": "77.2", "zipcode": "110001"}
+
     with patch(
         "modules.bookings.service.healthians_client.get_access_token",
         new_callable=AsyncMock,
         return_value="tok",
+    ), patch(
+        "modules.bookings.service._ensure_healthians_zone_for_slots",
+        new_callable=AsyncMock,
+        return_value=(_healthians_loc, None),
     ), patch(
         "modules.bookings.service.healthians_client.freeze_slot_v1",
         freeze_mock,

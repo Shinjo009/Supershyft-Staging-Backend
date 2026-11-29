@@ -1793,18 +1793,22 @@ class ConsoleService:
         participant = await self._reload_participant(db, engagement_participant_id)
         from modules.engagements.blood_bookings_access import apply_schedule
 
+        from modules.bookings.service import _frozen_slot_id_from_healthians_freeze_response
+
+        frozen_slot_id = _frozen_slot_id_from_healthians_freeze_response(resp, blood_collection_time_slot_id)
+
         await apply_schedule(
             db,
             participant,
             engagement_date=blood_collection_date,
             slot_start_time=slot_start_time,
-            blood_collection_time_slot_id=blood_collection_time_slot_id,
+            blood_collection_time_slot_id=frozen_slot_id,
         )
 
         return {
             "status": "success",
             "message": resp.get("message", "Slot locked"),
-            "slot_id": (resp.get("data") or {}).get("slot_id", blood_collection_time_slot_id),
+            "slot_id": frozen_slot_id,
             "freeze_time": (resp.get("data") or {}).get("freeze_time"),
             "engagement_id": engagement_id,
             "user_id": user_id,
@@ -1921,7 +1925,6 @@ class ConsoleService:
         from modules.diagnostics.external_codes import healthians_package_deal_id
 
         deal_id = healthians_package_deal_id(pkg.external_package_code)
-        slot_id = sched["blood_collection_time_slot_id"] or ""
         engagement_participant_id = participant.engagement_participant_id
 
         booking_payload: dict[str, Any] = {
@@ -1935,7 +1938,6 @@ class ConsoleService:
                 "contact_number": phone,
                 "email": (user.email or "").strip(),
             }],
-            "slot": {"slot_id": slot_id},
             "package": [{"deal_id": [deal_id]}],
             "customer_calling_number": phone,
             "billing_cust_name": customer_name,
@@ -1966,9 +1968,20 @@ class ConsoleService:
             endpoint=f"/engagements/{engagement_id}/console/participants/{user_id}/book-home-collection/book",
         )
 
+        from modules.bookings.service import ensure_healthians_slot_ready_for_booking
+
+        access_token, slot_id = await ensure_healthians_slot_ready_for_booking(
+            db,
+            engagement=engagement,
+            participant=participant,
+            user=user,
+            pkg=pkg,
+            access_token=None,
+        )
+        booking_payload["slot"] = {"slot_id": slot_id}
+
         await release_request_transaction(db)
 
-        access_token = await healthians_client.get_access_token()
         booking_url = f"{settings.HEALTHIANS_BASE_URL}/toast4health/createBooking_v3"
         booking_log_id = await persist_healthians_sync_log_isolated(
             engagement_id=engagement_id,

@@ -1223,6 +1223,189 @@ async def test_lock_updates_slot_start_time(async_client, test_db_session):
 
 
 @pytest.mark.asyncio
+async def test_lock_persists_healthians_freeze_returned_slot_id(async_client, test_db_session):
+    await _seed_healthians_diagnostic_package(test_db_session)
+    u = User(
+        user_id=930006,
+        age=30,
+        phone="9300060000",
+        status="active",
+        first_name="Lock",
+        last_name="Freeze",
+        gender="male",
+        city="Mumbai",
+        parent_id=None,
+    )
+    test_db_session.add(u)
+    await test_db_session.commit()
+    await _seed_draft_engagement(
+        test_db_session,
+        engagement_id=930106,
+        user_id=930006,
+        booked_by_user_id=930006,
+    )
+
+    freeze_resp = {
+        "status": True,
+        "resCode": "RES0001",
+        "message": "Slot locked",
+        "data": {"slot_id": "FREEZE-RETURN-001"},
+    }
+
+    with (
+        patch("modules.bookings.service.healthians_client.get_access_token", new_callable=AsyncMock, return_value="tok"),
+        patch(
+            "modules.bookings.service.healthians_client.freeze_slot_v1",
+            new_callable=AsyncMock,
+            return_value=freeze_resp,
+        ),
+    ):
+        response = await async_client.post(
+            "/book/lock",
+            headers=_auth_header(930006),
+            json={
+                "members": [
+                    {
+                        "user_id": 930006,
+                        "engagement_id": 930106,
+                        "blood_collection_date": "2026-07-16",
+                        "blood_collection_time_slot_id": "999",
+                        "blood_collection_time_slot": "09:30:00",
+                    }
+                ]
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["members"][0]["slot_id"] == "FREEZE-RETURN-001"
+
+    part_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT pbb.collection_time_slot_id "
+                "FROM participant_blood_bookings pbb "
+                "JOIN engagement_participants ep ON ep.engagement_participant_id = pbb.engagement_participant_id "
+                "WHERE ep.engagement_id = 930106"
+            )
+        )
+    ).one()
+    assert part_row.collection_time_slot_id == "FREEZE-RETURN-001"
+
+
+@pytest.mark.asyncio
+async def test_book_bio_ai_multi_member_uses_frozen_slot_ids_in_create_booking(
+    async_client, test_db_session, monkeypatch
+):
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "test_razorpay_secret")
+    monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum")
+    await _seed_healthians_diagnostic_package(test_db_session)
+
+    parent = User(
+        user_id=940060,
+        age=40,
+        phone="9400600000",
+        status="active",
+        first_name="Multi",
+        last_name="Parent",
+        gender="male",
+        city="Mumbai",
+        parent_id=None,
+    )
+    child = User(
+        user_id=940061,
+        age=12,
+        phone="9400600000",
+        status="active",
+        first_name="Multi",
+        last_name="Child",
+        gender="male",
+        city="Mumbai",
+        parent_id=940060,
+    )
+    test_db_session.add_all([parent, child])
+    await test_db_session.commit()
+    await _seed_draft_engagement(
+        test_db_session,
+        engagement_id=940160,
+        user_id=940060,
+        booked_by_user_id=940060,
+        locked=True,
+    )
+    await _seed_draft_engagement(
+        test_db_session,
+        engagement_id=940161,
+        user_id=940061,
+        booked_by_user_id=940060,
+        locked=True,
+    )
+
+    with patch(
+        "modules.payments.services._create_razorpay_order_sync",
+        side_effect=_mock_razorpay_order,
+    ):
+        pay_resp = await async_client.post(
+            "/book/pay",
+            headers=_auth_header(940060),
+            json={
+                "members": [
+                    {"user_id": 940060, "engagement_id": 940160},
+                    {"user_id": 940061, "engagement_id": 940161},
+                ]
+            },
+        )
+    razorpay_order_id = pay_resp.json()["data"]["razorpay_order_id"]
+    payment_id = "pay_test_940060_multi"
+    signature = _razorpay_signature(order_id=razorpay_order_id, payment_id=payment_id)
+
+    freeze_responses = [
+        {"status": True, "resCode": "RES0001", "data": {"slot_id": "frozen-member-1"}},
+        {"status": True, "resCode": "RES0001", "data": {"slot_id": "frozen-member-2"}},
+    ]
+    create_booking_ids = ["HI940160", "HI940161"]
+    create_idx = {"n": 0}
+
+    async def create_side_effect(_token, payload, checksum_key=None):
+        bid = create_booking_ids[create_idx["n"]]
+        create_idx["n"] += 1
+        return {"status": True, "booking_id": bid, "message": "Booking placed"}
+
+    with patch(
+        "modules.bookings.service.healthians_client.get_access_token",
+        new_callable=AsyncMock,
+        return_value="tok",
+    ), patch(
+        "modules.bookings.service.healthians_client.freeze_slot_v1",
+        new_callable=AsyncMock,
+        side_effect=freeze_responses,
+    ), patch(
+        "modules.bookings.service.healthians_client.create_booking_v3",
+        new_callable=AsyncMock,
+        side_effect=create_side_effect,
+    ) as mock_create, patch(
+        "modules.engagements.service.EngagementsService.apply_b2c_defaults_and_notify_after_booking",
+        new_callable=AsyncMock,
+    ):
+        response = await async_client.post(
+            "/book/bio-ai",
+            headers=_auth_header(940060),
+            json={
+                "razorpay_order_id": razorpay_order_id,
+                "razorpay_payment_id": payment_id,
+                "razorpay_signature": signature,
+            },
+        )
+
+    assert response.status_code == 200
+    members = response.json()["data"]["members"]
+    assert all(m["status"] == "success" for m in members)
+
+    assert mock_create.await_count == 2
+    payloads = [call.args[1] for call in mock_create.await_args_list]
+    slot_ids = {p["slot"]["slot_id"] for p in payloads}
+    assert slot_ids == {"frozen-member-1", "frozen-member-2"}
+
+
+@pytest.mark.asyncio
 async def test_book_pay_creates_razorpay_order(async_client, test_db_session, monkeypatch):
     monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "test_razorpay_secret")
     await _seed_healthians_diagnostic_package(test_db_session)

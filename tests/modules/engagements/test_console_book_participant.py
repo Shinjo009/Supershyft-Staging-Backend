@@ -561,12 +561,12 @@ async def test_console_home_collection_book_flow(async_client, test_db_session, 
     assert lock_resp.status_code == 200
 
     with patch(
-        "modules.engagements.console.service.healthians_client.create_booking_v3",
-        mock_create_booking,
+        "modules.bookings.service.healthians_client.freeze_slot_v1",
+        mock_freeze,
     ):
         with patch(
-            "modules.engagements.console.service.healthians_client.get_access_token",
-            AsyncMock(return_value="token"),
+            "modules.engagements.console.service.healthians_client.create_booking_v3",
+            mock_create_booking,
         ):
             book_resp = await async_client.post(f"{base}/book", headers=auth)
 
@@ -682,13 +682,21 @@ async def test_console_home_collection_book_allows_blank_last_name(
         }
     )
 
+    mock_freeze = AsyncMock(
+        return_value={
+            "status": True,
+            "resCode": "RES0001",
+            "message": "Slot locked",
+            "data": {"slot_id": "STM96003", "freeze_time": "2026-08-31T07:00:00"},
+        }
+    )
     with patch(
-        "modules.engagements.console.service.healthians_client.create_booking_v3",
-        mock_create_booking,
+        "modules.bookings.service.healthians_client.freeze_slot_v1",
+        mock_freeze,
     ):
         with patch(
-            "modules.engagements.console.service.healthians_client.get_access_token",
-            AsyncMock(return_value="token"),
+            "modules.engagements.console.service.healthians_client.create_booking_v3",
+            mock_create_booking,
         ):
             book_resp = await async_client.post(f"{base}/book", headers=auth)
 

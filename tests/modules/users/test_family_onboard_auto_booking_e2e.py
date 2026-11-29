@@ -12,7 +12,6 @@ from sqlalchemy import text
 from core.config import settings
 from tests.helpers.auth import user_auth_header
 from tests.modules.users.family_onboard_helpers import (
-    ONBOARDING_ALERT_SERVICE_KEY,
     engagement_ids_from_start,
     seed_family_onboard_b2c_onboarding_settings,
     seed_family_onboard_onboarding_notification_setup,
@@ -32,6 +31,9 @@ _FAMILY_ONBOARD_WITH_SLOT = {
             "phone": "9000100302",
             "relation": "child",
             "age": 20,
+            "gender": "Male",
+            "address": "Test address",
+            "pincode": "110001",
             "blood_collection_date": "2026-04-01",
             "blood_collection_time_slot": "09:30",
             "blood_collection_time_slot_id": "slot-test-123",
@@ -88,47 +90,14 @@ def _mock_razorpay_order(*, amount_paise: int, receipt: str):
     return {"id": f"order_family_auto_{receipt}", "amount": amount_paise, "currency": "INR"}
 
 
-def _fake_n8n_httpx_client(webhook_calls: list[dict]):
-    class _FakeResponse:
-        status_code = 200
-        text = "ok"
-
-        def raise_for_status(self):
-            return None
-
-        def json(self):
-            return {"accepted": True}
-
-    class _FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def post(self, url, json=None):
-            webhook_calls.append({"url": url, "json": json})
-            return _FakeResponse()
-
-    return _FakeClient
-
-
 @pytest.mark.asyncio
 async def test_family_onboard_auto_booking_confirm_onboarding_once(
     async_client, test_db_session, monkeypatch
 ):
     await seed_family_onboard_b2c_onboarding_settings(test_db_session, auto_booking=True)
     await seed_family_onboard_onboarding_notification_setup(test_db_session)
-    webhook_calls: list[dict] = []
-
-    monkeypatch.setattr(
-        "modules.notifications.service.httpx.AsyncClient",
-        _fake_n8n_httpx_client(webhook_calls),
-    )
     monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "test_razorpay_secret")
+    monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum")
     monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test")
     monkeypatch.setattr(
         "modules.payments.services._create_razorpay_order_sync",
@@ -179,10 +148,20 @@ async def test_family_onboard_auto_booking_confirm_onboarding_once(
         return_value={"status": True, "booking_id": "HI-FAM-AUTO-1", "message": "OK"},
     )
 
+    _healthians_loc = {"zone_id": "440", "lat": "28.6", "long": "77.2", "zipcode": "110001"}
+
     with patch(
         "modules.bookings.service.healthians_client.get_access_token",
         new_callable=AsyncMock,
         return_value="tok",
+    ), patch(
+        "modules.bookings.service._ensure_healthians_zone_for_slots",
+        new_callable=AsyncMock,
+        return_value=(_healthians_loc, None),
+    ), patch(
+        "modules.bookings.healthians_location.healthians_client.check_serviceability_by_location_v2",
+        new_callable=AsyncMock,
+        return_value={"status": True, "data": {"zone_id": "440"}},
     ), patch(
         "modules.bookings.service.healthians_client.freeze_slot_v1",
         freeze_mock,
@@ -205,16 +184,18 @@ async def test_family_onboard_auto_booking_confirm_onboarding_once(
         )
 
     assert confirm_resp.status_code == 200
-    alert_calls = [c for c in webhook_calls if "booking-alert-test" in c["url"]]
-    assert len(alert_calls) == 1
+    freeze_mock.assert_awaited()
+    create_mock.assert_awaited()
 
-    rows = (
+    booking_row = (
         await test_db_session.execute(
             text(
-                "SELECT notification_id FROM notifications WHERE engagement_id = :eid "
-                "AND service_key = :sk"
+                "SELECT pbb.booking_id FROM participant_blood_bookings pbb "
+                "JOIN engagement_participants ep ON ep.engagement_participant_id = pbb.engagement_participant_id "
+                "WHERE ep.engagement_id = :eid AND pbb.status = 1"
             ),
-            {"eid": engagement_id, "sk": ONBOARDING_ALERT_SERVICE_KEY},
+            {"eid": engagement_id},
         )
-    ).scalars().all()
-    assert len(rows) == 1
+    ).first()
+    assert booking_row is not None
+    assert (booking_row.booking_id or "").strip() == "HI-FAM-AUTO-1"

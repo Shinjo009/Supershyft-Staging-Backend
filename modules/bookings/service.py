@@ -217,6 +217,120 @@ def _slim_healthians_slot(slot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _frozen_slot_id_from_healthians_freeze_response(resp: dict[str, Any], requested_slot_id: str) -> str:
+    data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+    returned = str((data or {}).get("slot_id") or "").strip()
+    if returned:
+        return returned
+    return (requested_slot_id or "").strip()
+
+
+def _pick_healthians_stm_for_time(
+    slots: list[dict[str, Any]],
+    collection_date: date,
+    slot_start_time: time,
+) -> str | None:
+    date_str = collection_date.isoformat()
+    for slot in slots:
+        if not isinstance(slot, dict):
+            continue
+        slot_date = slot.get("slot_date") or slot.get("date")
+        if slot_date and str(slot_date)[:10] != date_str:
+            continue
+        slot_time_str = str(slot.get("slot_time") or slot.get("start_time") or "").strip()
+        if not slot_time_str:
+            continue
+        try:
+            if _parse_slot_time(slot_time_str) != slot_start_time:
+                continue
+        except ValueError:
+            continue
+        stm = slot.get("stm_id") or slot.get("slot_id")
+        if stm:
+            return str(stm).strip()
+    return None
+
+
+async def _fetch_healthians_slots_for_booking(
+    db: AsyncSession,
+    *,
+    engagement: Engagement,
+    participant: EngagementParticipant,
+    user: User,
+    pkg: DiagnosticPackage,
+    blood_collection_date: date,
+    access_token: str | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    if not (pkg.external_package_code or "").strip():
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_PACKAGE",
+            message="Diagnostic package is missing Healthians deal id",
+        )
+    amount = float(pkg.original_price or pkg.price or 0)
+    deal_id = healthians_package_deal_id(pkg.external_package_code)
+    has_female = 1 if (user.gender or "").strip().lower().startswith("f") else 0
+    loc = _healthians_location_for_slots(engagement, participant)
+    loc, loc_error = await _ensure_healthians_zone_for_slots(
+        db,
+        engagement=engagement,
+        participant=participant,
+        loc=loc,
+        user_id=participant.user_id,
+    )
+    if loc_error:
+        raise AppError(status_code=422, error_code="ZONE_NOT_RESOLVED", message=loc_error)
+
+    token = access_token or await _get_healthians_token()
+    payload = {
+        "slot_date": blood_collection_date.isoformat(),
+        "zone_id": loc["zone_id"],
+        "lat": loc["lat"],
+        "long": loc["long"],
+        "zipcode": loc["zipcode"],
+        "get_ppmc_slots": 0,
+        "has_female_patient": has_female,
+        "amount": amount,
+        "package": [{"deal_id": [deal_id]}],
+    }
+
+    await release_request_transaction(db)
+    try:
+        resp = await healthians_client.get_slots_by_location(token, payload)
+    except Exception as exc:
+        logger.exception("Healthians getSlotsByLocation failed for user %s", participant.user_id)
+        await log_healthians_call(
+            db,
+            engagement_id=engagement.engagement_id,
+            user_id=participant.user_id,
+            provider="healthians",
+            api_url=f"{settings.HEALTHIANS_BASE_URL}/toast4health/getSlotsByLocation",
+            request_payload=payload,
+            status="failed",
+            error_message=str(exc),
+        )
+        raise AppError(status_code=502, error_code="SLOTS_FETCH_FAILED", message=str(exc)) from exc
+
+    await log_healthians_call(
+        db,
+        engagement_id=engagement.engagement_id,
+        user_id=participant.user_id,
+        provider="healthians",
+        api_url=f"{settings.HEALTHIANS_BASE_URL}/toast4health/getSlotsByLocation",
+        request_payload=payload,
+        response_payload=resp,
+        status="success" if resp.get("status") else "failed",
+    )
+    if not resp.get("status"):
+        raise AppError(
+            status_code=422,
+            error_code="SLOTS_FETCH_FAILED",
+            message=resp.get("message", "Failed to fetch slots"),
+        )
+    raw_slots = resp.get("data", []) or []
+    return token, [slot for slot in raw_slots if isinstance(slot, dict)]
+
+
 _RESCHEDULE_SLOT_STATUSES = {"scheduled", "running"}
 
 
@@ -915,12 +1029,14 @@ async def lock_slots(
             })
             continue
 
+        frozen_slot_id = _frozen_slot_id_from_healthians_freeze_response(resp, slot_id)
+
         await apply_schedule(
             db,
             participant,
             engagement_date=blood_collection_date,
             slot_start_time=slot_start_time,
-            blood_collection_time_slot_id=slot_id,
+            blood_collection_time_slot_id=frozen_slot_id,
         )
 
         results.append({
@@ -928,7 +1044,7 @@ async def lock_slots(
             "engagement_id": engagement_id,
             "status": "success",
             "message": resp.get("message", "Slot locked"),
-            "slot_id": resp.get("data", {}).get("slot_id") if resp.get("data") else slot_id,
+            "slot_id": frozen_slot_id,
             "freeze_time": resp.get("data", {}).get("freeze_time") if resp.get("data") else None,
         })
 
@@ -1474,14 +1590,15 @@ async def _freeze_healthians_slot_for_participant(
     slot_id: str,
     vendor_billing_user_id: str,
     access_token: str | None = None,
-) -> str:
-    """Freeze a Healthians slot before createBooking_v3 (console-aligned billing user)."""
+    raise_on_failure: bool = True,
+) -> tuple[str, str | None]:
+    """Freeze a Healthians slot before createBooking_v3; return token and frozen slot id."""
     slot_id = (slot_id or "").strip()
+    token = access_token or await _get_healthians_token()
     if not slot_id:
-        return access_token or await _get_healthians_token()
+        return token, None
 
     billing_id = (vendor_billing_user_id or "").strip() or str(user_id)
-    token = access_token or await _get_healthians_token()
     api_url = f"{settings.HEALTHIANS_BASE_URL}/toast4health/freezeSlot_v1"
     req_payload = {"slot_id": slot_id, "vendor_billing_user_id": billing_id}
 
@@ -1504,7 +1621,9 @@ async def _freeze_healthians_slot_for_participant(
             status="failed",
             error_message=str(exc),
         )
-        raise AppError(status_code=502, error_code="HEALTHIANS_LOCK_FAILED", message=str(exc)) from exc
+        if raise_on_failure:
+            raise AppError(status_code=502, error_code="HEALTHIANS_LOCK_FAILED", message=str(exc)) from exc
+        return token, None
 
     await log_healthians_call(
         db,
@@ -1518,12 +1637,103 @@ async def _freeze_healthians_slot_for_participant(
     )
 
     if not resp.get("status") or resp.get("resCode") != "RES0001":
+        if raise_on_failure:
+            raise AppError(
+                status_code=422,
+                error_code="SLOT_LOCK_FAILED",
+                message=resp.get("message", "Slot not available"),
+            )
+        return token, None
+    frozen = _frozen_slot_id_from_healthians_freeze_response(resp, slot_id)
+    return token, frozen
+
+
+async def ensure_healthians_slot_ready_for_booking(
+    db: AsyncSession,
+    *,
+    engagement: Engagement,
+    participant: EngagementParticipant,
+    user: User,
+    pkg: DiagnosticPackage,
+    access_token: str | None = None,
+) -> tuple[str, str]:
+    """Freeze (or re-freeze) a Healthians slot and persist returned slot id before createBooking."""
+    coll_row = await get_or_create_current(db, participant)
+    sched = read_schedule_from_row(coll_row)
+    stored_slot_id = (sched["blood_collection_time_slot_id"] or "").strip()
+    collection_date = sched["engagement_date"]
+    slot_start_time = sched["slot_start_time"]
+    vendor_billing_user_id = str(participant.booked_by_user_id or participant.user_id)
+    engagement_id = engagement.engagement_id
+    user_id = participant.user_id
+
+    token = access_token
+
+    async def _persist_frozen_slot(frozen_slot_id: str) -> None:
+        await apply_schedule(
+            db,
+            participant,
+            engagement_date=collection_date,
+            slot_start_time=slot_start_time,
+            blood_collection_time_slot_id=frozen_slot_id,
+        )
+
+    if stored_slot_id:
+        token, frozen = await _freeze_healthians_slot_for_participant(
+            db,
+            engagement_id=engagement_id,
+            user_id=user_id,
+            slot_id=stored_slot_id,
+            vendor_billing_user_id=vendor_billing_user_id,
+            access_token=token,
+            raise_on_failure=False,
+        )
+        if frozen:
+            if frozen != stored_slot_id:
+                await _persist_frozen_slot(frozen)
+            return token, frozen
+
+    if collection_date is None or slot_start_time is None:
+        raise AppError(
+            status_code=422,
+            error_code="SLOT_NOT_LOCKED",
+            message="Blood collection date and time must be set before booking",
+        )
+
+    token, raw_slots = await _fetch_healthians_slots_for_booking(
+        db,
+        engagement=engagement,
+        participant=participant,
+        user=user,
+        pkg=pkg,
+        blood_collection_date=collection_date,
+        access_token=token,
+    )
+    stm_to_freeze = _pick_healthians_stm_for_time(raw_slots, collection_date, slot_start_time)
+    if not stm_to_freeze:
+        raise AppError(
+            status_code=422,
+            error_code="SLOT_NOT_AVAILABLE",
+            message="No matching Healthians slot found for saved date and time",
+        )
+
+    token, frozen = await _freeze_healthians_slot_for_participant(
+        db,
+        engagement_id=engagement_id,
+        user_id=user_id,
+        slot_id=stm_to_freeze,
+        vendor_billing_user_id=vendor_billing_user_id,
+        access_token=token,
+        raise_on_failure=True,
+    )
+    if not frozen:
         raise AppError(
             status_code=422,
             error_code="SLOT_LOCK_FAILED",
-            message=resp.get("message", "Slot not available"),
+            message="Slot not available",
         )
-    return token
+    await _persist_frozen_slot(frozen)
+    return token, frozen
 
 
 async def fulfill_auto_partner_booking_for_members(
@@ -1727,7 +1937,6 @@ async def create_healthians_booking_after_payment(
         deal_id = healthians_package_deal_id(pkg.external_package_code)
         coll_row = await get_current_row(db, participant)
         sched = read_schedule_from_row(coll_row)
-        slot_id = sched["blood_collection_time_slot_id"] or ""
         relation = (user.relationship or "self").strip() or "self"
         vendor_billing_user_id = vendor_billing_user_id_override or str(
             participant.booked_by_user_id or user_id
@@ -1772,7 +1981,6 @@ async def create_healthians_booking_after_payment(
                 "contact_number": phone,
                 "email": user_email,
             }],
-            "slot": {"slot_id": slot_id},
             "package": [{"deal_id": [deal_id]}],
             "customer_calling_number": phone,
             "billing_cust_name": full_name.upper(),
@@ -1802,12 +2010,12 @@ async def create_healthians_booking_after_payment(
             continue
 
         try:
-            access_token = await _freeze_healthians_slot_for_participant(
+            access_token, slot_id = await ensure_healthians_slot_ready_for_booking(
                 db,
-                engagement_id=engagement_id,
-                user_id=user_id,
-                slot_id=slot_id,
-                vendor_billing_user_id=vendor_billing_user_id,
+                engagement=engagement,
+                participant=participant,
+                user=user,
+                pkg=pkg,
                 access_token=access_token,
             )
         except AppError as exc:
@@ -1818,6 +2026,8 @@ async def create_healthians_booking_after_payment(
                 "message": exc.message,
             })
             continue
+
+        booking_payload["slot"] = {"slot_id": slot_id}
 
         await release_request_transaction(db)
 
