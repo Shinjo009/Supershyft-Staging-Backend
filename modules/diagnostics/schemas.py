@@ -33,6 +33,12 @@ class PackageListType(str, Enum):
     CUSTOM_PACKAGE = "custom_package"
 
 
+class PackageScopeType(str, Enum):
+    DEFAULT = "default"
+    ALL = "all"
+    CUSTOM = "custom"
+
+
 class PackageForType(str, Enum):
     PUBLIC = "public"
     CAMP = "camp"
@@ -589,6 +595,7 @@ class DiagnosticPackageListItem(BaseModel):
     tags: list[TagResponse] = Field(default_factory=list)
     filter_chips: list[PackageFilterChipResponse] = Field(default_factory=list)
     package_group_id: Optional[int] = None
+    created_by_user_id: Optional[int] = None
 
 
 class DiagnosticPackageGroupListItem(DiagnosticPackageListItem):

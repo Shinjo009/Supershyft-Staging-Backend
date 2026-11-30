@@ -22,6 +22,7 @@ from modules.diagnostics.schemas import (
     FilterChipForSchema,
     FilterChipUpdate,
     PackageListType,
+    PackageScopeType,
     PackageFilterChipAssign,
     PreparationCreate,
     PreparationUpdate,
@@ -65,6 +66,7 @@ async def list_diagnostic_packages(
     tag: str | None = None,
     filter_chip: str | None = None,
     package_list_type: PackageListType = Query(default=PackageListType.PUBLIC_PACKAGE, alias="type"),
+    package_scope: PackageScopeType = Query(default=PackageScopeType.DEFAULT),
     include_inactive: bool = Query(default=False),
     package_for: str | None = Query(default=None),
     page: int | None = Query(default=None, ge=1),
@@ -77,14 +79,17 @@ async def list_diagnostic_packages(
     diagnostics_service: DiagnosticsService = Depends(get_diagnostics_service),
     employee_service: EmployeeService = Depends(get_employee_service),
 ):
+    from core.dependencies import get_current_employee_from_token
+
     active_only = True
     requesting_user_id = None
-    if package_list_type == PackageListType.CUSTOM_PACKAGE:
+    admin_scope = package_scope in (PackageScopeType.ALL, PackageScopeType.CUSTOM)
+    if admin_scope:
+        await get_current_employee_from_token(db, credentials)
+    elif package_list_type == PackageListType.CUSTOM_PACKAGE:
         auth_user = await authenticate_bearer_user(db, credentials)
         requesting_user_id = auth_user.user_id
     if include_inactive:
-        from core.dependencies import get_current_employee_from_token
-
         await get_current_employee_from_token(db, credentials)
         active_only = False
 
@@ -97,6 +102,7 @@ async def list_diagnostic_packages(
         filter_chip=filter_chip,
         active_only=active_only,
         list_type=package_list_type.value,
+        package_scope=package_scope.value,
         requesting_user_id=requesting_user_id,
         package_for=package_for,
         page=pagination.page if pagination else None,
@@ -158,6 +164,7 @@ async def list_diagnostic_package_groups(
     tag: str | None = None,
     filter_chip: str | None = None,
     package_list_type: PackageListType = Query(default=PackageListType.PUBLIC_PACKAGE, alias="type"),
+    package_scope: PackageScopeType = Query(default=PackageScopeType.DEFAULT),
     include_inactive: bool = Query(default=False),
     package_for: str | None = Query(default=None),
     page: int | None = Query(default=None, ge=1),
@@ -170,14 +177,17 @@ async def list_diagnostic_package_groups(
     diagnostics_service: DiagnosticsService = Depends(get_diagnostics_service),
     employee_service: EmployeeService = Depends(get_employee_service),
 ):
+    from core.dependencies import get_current_employee_from_token
+
     active_only = True
     requesting_user_id = None
-    if package_list_type == PackageListType.CUSTOM_PACKAGE:
+    admin_scope = package_scope in (PackageScopeType.ALL, PackageScopeType.CUSTOM)
+    if admin_scope:
+        await get_current_employee_from_token(db, credentials)
+    elif package_list_type == PackageListType.CUSTOM_PACKAGE:
         auth_user = await authenticate_bearer_user(db, credentials)
         requesting_user_id = auth_user.user_id
     if include_inactive:
-        from core.dependencies import get_current_employee_from_token
-
         await get_current_employee_from_token(db, credentials)
         active_only = False
 
@@ -190,6 +200,7 @@ async def list_diagnostic_package_groups(
         filter_chip=filter_chip,
         active_only=active_only,
         list_type=package_list_type.value,
+        package_scope=package_scope.value,
         requesting_user_id=requesting_user_id,
         package_for=package_for,
         page=pagination.page if pagination else None,

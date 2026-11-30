@@ -847,6 +847,7 @@ class DiagnosticsService:
                         chip_links_by_pkg.get(int(row.diagnostic_package_id), [])
                     ),
                     package_group_id=row.package_group_id,
+                    created_by_user_id=row.created_by_user_id,
                 )
             )
         return items
@@ -889,6 +890,68 @@ class DiagnosticsService:
             )
         return group_items
 
+    def _package_list_filter_kwargs(
+        self,
+        *,
+        package_scope: str,
+        list_type: str,
+        requesting_user_id: int | None,
+        package_for: str | None,
+        active_only: bool,
+        gender: str | None,
+        tag: str | None,
+        filter_chip: str | None,
+        search: str | None,
+        diagnostic_provider: str | None,
+        status: str | None,
+        default_for_group_only: bool = False,
+    ) -> dict:
+        if package_scope not in ("default", "all", "custom"):
+            raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")
+
+        base = {
+            "gender": gender,
+            "tag": tag,
+            "filter_chip": filter_chip,
+            "active_only": active_only,
+            "search": search,
+            "diagnostic_provider": diagnostic_provider,
+            "status": status,
+            "default_for_group_only": default_for_group_only,
+        }
+
+        if package_scope == "all":
+            return {
+                **base,
+                "created_scope": "all",
+                "public_only": False,
+                "created_by_user_id": None,
+                "package_for": package_for,
+            }
+        if package_scope == "custom":
+            return {
+                **base,
+                "created_scope": "custom",
+                "public_only": False,
+                "created_by_user_id": None,
+                "package_for": package_for,
+            }
+
+        if list_type not in ("public_package", "custom_package"):
+            raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")
+        public_only = list_type == "public_package"
+        created_by_user_id = None if public_only else requesting_user_id
+        resolved_package_for = package_for
+        if resolved_package_for is None and public_only and active_only:
+            resolved_package_for = "public"
+        return {
+            **base,
+            "created_scope": None,
+            "public_only": public_only,
+            "created_by_user_id": created_by_user_id,
+            "package_for": resolved_package_for,
+        }
+
     async def get_packages(
         self,
         db,
@@ -898,6 +961,7 @@ class DiagnosticsService:
         filter_chip: str | None = None,
         active_only: bool = True,
         list_type: str = "public_package",
+        package_scope: str = "default",
         requesting_user_id: int | None = None,
         package_for: str | None = None,
         page: int | None = None,
@@ -916,27 +980,19 @@ class DiagnosticsService:
         if gender_value is not None and gender_value not in _ALLOWED_GENDER_VALUES:
             raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")
 
-        if list_type not in ("public_package", "custom_package"):
-            raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")
-        public_only = list_type == "public_package"
-        created_by_user_id = None if public_only else requesting_user_id
-
-        resolved_package_for = package_for
-        if resolved_package_for is None and public_only and active_only:
-            resolved_package_for = "public"
-
-        list_kwargs = {
-            "gender": gender_value,
-            "tag": tag_value,
-            "filter_chip": chip_key_value,
-            "active_only": active_only,
-            "public_only": public_only,
-            "created_by_user_id": created_by_user_id,
-            "package_for": resolved_package_for,
-            "search": search_value,
-            "diagnostic_provider": provider_value,
-            "status": status_value,
-        }
+        list_kwargs = self._package_list_filter_kwargs(
+            package_scope=package_scope,
+            list_type=list_type,
+            requesting_user_id=requesting_user_id,
+            package_for=package_for,
+            active_only=active_only,
+            gender=gender_value,
+            tag=tag_value,
+            filter_chip=chip_key_value,
+            search=search_value,
+            diagnostic_provider=provider_value,
+            status=status_value,
+        )
 
         paginate = page is not None and limit is not None
         extra_meta: dict | None = None
@@ -966,6 +1022,7 @@ class DiagnosticsService:
         filter_chip: str | None = None,
         active_only: bool = True,
         list_type: str = "public_package",
+        package_scope: str = "default",
         requesting_user_id: int | None = None,
         package_for: str | None = None,
         page: int | None = None,
@@ -984,28 +1041,20 @@ class DiagnosticsService:
         if gender_value is not None and gender_value not in _ALLOWED_GENDER_VALUES:
             raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")
 
-        if list_type not in ("public_package", "custom_package"):
-            raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")
-        public_only = list_type == "public_package"
-        created_by_user_id = None if public_only else requesting_user_id
-
-        resolved_package_for = package_for
-        if resolved_package_for is None and public_only and active_only:
-            resolved_package_for = "public"
-
-        list_kwargs = {
-            "gender": gender_value,
-            "tag": tag_value,
-            "filter_chip": chip_key_value,
-            "active_only": active_only,
-            "public_only": public_only,
-            "created_by_user_id": created_by_user_id,
-            "package_for": resolved_package_for,
-            "search": search_value,
-            "diagnostic_provider": provider_value,
-            "status": status_value,
-            "default_for_group_only": True,
-        }
+        list_kwargs = self._package_list_filter_kwargs(
+            package_scope=package_scope,
+            list_type=list_type,
+            requesting_user_id=requesting_user_id,
+            package_for=package_for,
+            active_only=active_only,
+            gender=gender_value,
+            tag=tag_value,
+            filter_chip=chip_key_value,
+            search=search_value,
+            diagnostic_provider=provider_value,
+            status=status_value,
+            default_for_group_only=True,
+        )
 
         paginate = page is not None and limit is not None
         extra_meta: dict | None = None
