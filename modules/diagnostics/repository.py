@@ -60,6 +60,7 @@ class DiagnosticsRepository:
         active_only: bool = True,
         public_only: bool = False,
         created_by_user_id: int | None = None,
+        created_by_user_ids: list[int] | None = None,
         created_scope: str | None = None,
         package_for: str | None = None,
         search: str | None = None,
@@ -79,6 +80,8 @@ class DiagnosticsRepository:
             query = query.where(DiagnosticPackage.created_by_user_id.isnot(None))
         elif public_only:
             query = query.where(DiagnosticPackage.created_by_user_id.is_(None))
+        elif created_by_user_ids:
+            query = query.where(DiagnosticPackage.created_by_user_id.in_(created_by_user_ids))
         elif created_by_user_id is not None:
             query = query.where(DiagnosticPackage.created_by_user_id == created_by_user_id)
 
@@ -132,6 +135,7 @@ class DiagnosticsRepository:
         active_only: bool = True,
         public_only: bool = False,
         created_by_user_id: int | None = None,
+        created_by_user_ids: list[int] | None = None,
         created_scope: str | None = None,
         package_for: str | None = None,
         search: str | None = None,
@@ -150,6 +154,7 @@ class DiagnosticsRepository:
             active_only=active_only,
             public_only=public_only,
             created_by_user_id=created_by_user_id,
+            created_by_user_ids=created_by_user_ids,
             created_scope=created_scope,
             package_for=package_for,
             search=search,
@@ -177,6 +182,7 @@ class DiagnosticsRepository:
         active_only: bool = True,
         public_only: bool = False,
         created_by_user_id: int | None = None,
+        created_by_user_ids: list[int] | None = None,
         created_scope: str | None = None,
         package_for: str | None = None,
         search: str | None = None,
@@ -193,6 +199,7 @@ class DiagnosticsRepository:
             active_only=active_only,
             public_only=public_only,
             created_by_user_id=created_by_user_id,
+            created_by_user_ids=created_by_user_ids,
             created_scope=created_scope,
             package_for=package_for,
             search=search,
@@ -213,6 +220,7 @@ class DiagnosticsRepository:
         active_only: bool = True,
         public_only: bool = False,
         created_by_user_id: int | None = None,
+        created_by_user_ids: list[int] | None = None,
         created_scope: str | None = None,
         package_for: str | None = None,
         search: str | None = None,
@@ -229,6 +237,7 @@ class DiagnosticsRepository:
             active_only=active_only,
             public_only=public_only,
             created_by_user_id=created_by_user_id,
+            created_by_user_ids=created_by_user_ids,
             created_scope=created_scope,
             package_for=package_for,
             search=search,

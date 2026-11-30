@@ -419,6 +419,11 @@ async def check_service_availability(
         pincode = member["pincode"]
 
         pkg = await _get_diagnostic_package(db, diagnostic_package_id)
+        from modules.diagnostics.package_access import assert_custom_package_bookable
+
+        await assert_custom_package_bookable(
+            db, pkg, caller_user_id=booked_by_user_id, member_user_id=user_id
+        )
         if not _is_supported_home_collection_provider(pkg):
             results.append({"user_id": user_id, "status": "error", "message": "Diagnostic provider is not supported"})
             continue

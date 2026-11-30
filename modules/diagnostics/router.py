@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.listing import optional_page_params, sanitize_list_search
 from common.responses import success_response
-from core.dependencies import _http_bearer, authenticate_bearer_user
+from core.dependencies import _http_bearer, authenticate_bearer_user, get_current_employee_from_token
+from core.exceptions import AppError
 from db.session import get_db
 from modules.diagnostics.actor import DiagnosticsPackageActor, get_diagnostics_package_actor
 from modules.diagnostics.dependencies import get_diagnostics_service
@@ -49,6 +50,26 @@ from modules.employee.service import EmployeeContext, EmployeeService
 
 
 router = APIRouter(tags=["diagnostics"])
+
+
+async def _resolve_package_view_context(
+    db: AsyncSession,
+    credentials: HTTPAuthorizationCredentials | None,
+):
+    employee = None
+    viewer_user_id = None
+    viewer_parent_id = None
+    if credentials is None:
+        return employee, viewer_user_id, viewer_parent_id
+    try:
+        employee = await get_current_employee_from_token(db, credentials)
+        return employee, viewer_user_id, viewer_parent_id
+    except AppError:
+        pass
+    auth_user = await authenticate_bearer_user(db, credentials)
+    viewer_user_id = auth_user.user_id
+    viewer_parent_id = auth_user.parent_id
+    return employee, viewer_user_id, viewer_parent_id
 
 
 def _client_ip(request: Request) -> str:
@@ -224,9 +245,17 @@ async def list_diagnostic_package_groups(
 async def get_diagnostic_package_detail(
     package_id: int,
     db: AsyncSession = Depends(get_db),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_http_bearer),
     diagnostics_service: DiagnosticsService = Depends(get_diagnostics_service),
 ):
-    data = await diagnostics_service.get_package_detail(db, package_id=package_id)
+    employee, viewer_user_id, viewer_parent_id = await _resolve_package_view_context(db, credentials)
+    data = await diagnostics_service.get_package_detail(
+        db,
+        package_id=package_id,
+        employee=employee,
+        viewer_user_id=viewer_user_id,
+        viewer_parent_id=viewer_parent_id,
+    )
     return success_response(data.model_dump())
 
 
@@ -234,9 +263,17 @@ async def get_diagnostic_package_detail(
 async def get_diagnostic_package_tests(
     package_id: int,
     db: AsyncSession = Depends(get_db),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_http_bearer),
     diagnostics_service: DiagnosticsService = Depends(get_diagnostics_service),
 ):
-    data = await diagnostics_service.get_package_tests(db, package_id=package_id)
+    employee, viewer_user_id, viewer_parent_id = await _resolve_package_view_context(db, credentials)
+    data = await diagnostics_service.get_package_tests(
+        db,
+        package_id=package_id,
+        employee=employee,
+        viewer_user_id=viewer_user_id,
+        viewer_parent_id=viewer_parent_id,
+    )
     return success_response(data.model_dump())
 
 

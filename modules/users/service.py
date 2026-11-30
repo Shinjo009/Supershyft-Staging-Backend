@@ -1304,6 +1304,18 @@ class UsersService:
             target = await self._get_user_bookable_by_primary(
                 db, primary_user_id=actor.user_id, target_user_id=m.user_id
             )
+            pkg = await _diagnostics_repo.get_package_by_id_basic(db, package_id=m.diagnostic_package_id)
+            if pkg is None:
+                raise AppError(
+                    status_code=404,
+                    error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND",
+                    message="Diagnostic package not found",
+                )
+            from modules.diagnostics.package_access import assert_custom_package_bookable
+
+            await assert_custom_package_bookable(
+                db, pkg, caller_user_id=actor.user_id, member_user_id=target.user_id
+            )
             validated_items.append((target.user_id, "diagnostic_package", m.diagnostic_package_id))
             metadata_by_user[target.user_id] = {
                 "address": m.address,
@@ -2787,6 +2799,18 @@ class UsersService:
             override_id=payload.diagnostic_package_id,
             gender=user.gender or payload.gender,
         )
+        pkg = await _diagnostics_repo.get_package_by_id_basic(db, package_id=diagnostic_package_id)
+        if pkg is None:
+            raise AppError(
+                status_code=404,
+                error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND",
+                message="Diagnostic package not found",
+            )
+        from modules.diagnostics.package_access import assert_custom_package_bookable
+
+        await assert_custom_package_bookable(
+            db, pkg, caller_user_id=int(user.user_id), member_user_id=int(user.user_id)
+        )
         await self._platform_settings_service.ensure_active_b2c_packages(
             db, assessment_package_id, diagnostic_package_id
         )
@@ -3141,6 +3165,23 @@ class UsersService:
         resolved_diagnostic = (
             payload.diagnostic_package_id if payload.diagnostic_package_id is not None else default_diagnostic_id
         )
+
+        if employee is None:
+            pkg = await _diagnostics_repo.get_package_by_id_basic(db, package_id=resolved_diagnostic)
+            if pkg is None:
+                raise AppError(
+                    status_code=404,
+                    error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND",
+                    message="Diagnostic package not found",
+                )
+            from modules.diagnostics.package_access import assert_custom_package_bookable
+
+            await assert_custom_package_bookable(
+                db,
+                pkg,
+                caller_user_id=current_user.user_id,
+                member_user_id=target.user_id,
+            )
 
         member = BookBioAiMemberPayload(
             user_id=target.user_id,
@@ -4054,6 +4095,21 @@ class UsersService:
                 onboarding_defaults,
                 override_id=member.diagnostic_package_id,
                 gender=member_user.gender or member.gender,
+            )
+            pkg = await _diagnostics_repo.get_package_by_id_basic(db, package_id=diagnostic_package_id)
+            if pkg is None:
+                raise AppError(
+                    status_code=404,
+                    error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND",
+                    message="Diagnostic package not found",
+                )
+            from modules.diagnostics.package_access import assert_custom_package_bookable
+
+            await assert_custom_package_bookable(
+                db,
+                pkg,
+                caller_user_id=int(booker.user_id),
+                member_user_id=int(member_user.user_id),
             )
             await self._platform_settings_service.ensure_active_b2c_packages(
                 db, assessment_package_id, diagnostic_package_id

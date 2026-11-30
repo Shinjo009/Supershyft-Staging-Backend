@@ -12,6 +12,7 @@ import logging
 import re
 from collections import Counter
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from common.listing import sanitize_list_search
@@ -35,6 +36,10 @@ from modules.diagnostics.external_codes import (
     provider_parameter_key,
 )
 from modules.diagnostics.healthians import client as healthians_client
+from modules.diagnostics.package_access import (
+    assert_custom_package_viewable,
+    user_may_view_custom_package,
+)
 from modules.diagnostics.repository import DiagnosticsRepository
 from modules.diagnostics.schemas import (
     AssignGroupsToPackageRequest,
@@ -91,6 +96,7 @@ from modules.diagnostics.schemas import (
     ReorderPackageGroupsRequest,
 )
 from modules.employee.service import EmployeeContext
+from modules.users.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -926,6 +932,7 @@ class DiagnosticsService:
                 "created_scope": "all",
                 "public_only": False,
                 "created_by_user_id": None,
+                "created_by_user_ids": None,
                 "package_for": package_for,
             }
         if package_scope == "custom":
@@ -934,6 +941,7 @@ class DiagnosticsService:
                 "created_scope": "custom",
                 "public_only": False,
                 "created_by_user_id": None,
+                "created_by_user_ids": None,
                 "package_for": package_for,
             }
 
@@ -949,8 +957,39 @@ class DiagnosticsService:
             "created_scope": None,
             "public_only": public_only,
             "created_by_user_id": created_by_user_id,
+            "created_by_user_ids": None,
             "package_for": resolved_package_for,
         }
+
+    async def _expand_custom_package_list_kwargs(
+        self,
+        db,
+        list_kwargs: dict,
+        *,
+        list_type: str,
+        package_scope: str,
+        requesting_user_id: int | None,
+    ) -> dict:
+        if (
+            package_scope != "default"
+            or list_type != "custom_package"
+            or requesting_user_id is None
+            or list_kwargs.get("created_by_user_id") is None
+        ):
+            return list_kwargs
+        caller_result = await db.execute(select(User).where(User.user_id == requesting_user_id))
+        caller = caller_result.scalar_one_or_none()
+        if caller is None or caller.parent_id is not None:
+            return list_kwargs
+        children_result = await db.execute(
+            select(User.user_id).where(User.parent_id == requesting_user_id)
+        )
+        child_ids = [int(row[0]) for row in children_result.all()]
+        owner_ids = [int(requesting_user_id)] + child_ids
+        expanded = dict(list_kwargs)
+        expanded["created_by_user_id"] = None
+        expanded["created_by_user_ids"] = owner_ids
+        return expanded
 
     async def get_packages(
         self,
@@ -992,6 +1031,13 @@ class DiagnosticsService:
             search=search_value,
             diagnostic_provider=provider_value,
             status=status_value,
+        )
+        list_kwargs = await self._expand_custom_package_list_kwargs(
+            db,
+            list_kwargs,
+            list_type=list_type,
+            package_scope=package_scope,
+            requesting_user_id=requesting_user_id,
         )
 
         paginate = page is not None and limit is not None
@@ -1055,6 +1101,13 @@ class DiagnosticsService:
             status=status_value,
             default_for_group_only=True,
         )
+        list_kwargs = await self._expand_custom_package_list_kwargs(
+            db,
+            list_kwargs,
+            list_type=list_type,
+            package_scope=package_scope,
+            requesting_user_id=requesting_user_id,
+        )
 
         paginate = page is not None and limit is not None
         extra_meta: dict | None = None
@@ -1097,10 +1150,26 @@ class DiagnosticsService:
             for item in items
         ]
 
-    async def get_package_detail(self, db, *, package_id: int) -> DiagnosticPackageDetailResponse:
+    async def get_package_detail(
+        self,
+        db,
+        *,
+        package_id: int,
+        employee: EmployeeContext | None = None,
+        viewer_user_id: int | None = None,
+        viewer_parent_id: int | None = None,
+    ) -> DiagnosticPackageDetailResponse:
         row = await self._repository.get_package_by_id(db, package_id=package_id)
         if row is None:
             raise AppError(status_code=404, error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND", message="Package does not exist")
+
+        await assert_custom_package_viewable(
+            db,
+            row,
+            employee=employee,
+            viewer_user_id=viewer_user_id,
+            viewer_parent_id=viewer_parent_id,
+        )
 
         counts = await self._repository.count_distinct_tests_for_packages(
             db, package_ids=[row.diagnostic_package_id]
@@ -1115,7 +1184,20 @@ class DiagnosticsService:
             grouped = await self._repository.list_packages_by_group_ids(
                 db, group_ids=[int(row.package_group_id)]
             )
-            same_packages = self._peer_responses(row, grouped.get(int(row.package_group_id), []))
+            group_members = grouped.get(int(row.package_group_id), [])
+            visible_peers: list[DiagnosticPackage] = []
+            for peer in group_members:
+                if peer.created_by_user_id is None:
+                    visible_peers.append(peer)
+                elif await user_may_view_custom_package(
+                    db,
+                    peer,
+                    employee=employee,
+                    viewer_user_id=viewer_user_id,
+                    viewer_parent_id=viewer_parent_id,
+                ):
+                    visible_peers.append(peer)
+            same_packages = self._peer_responses(row, visible_peers)
         package = self._to_package_response(
             row,
             no_of_tests=n_tests,
@@ -1139,10 +1221,26 @@ class DiagnosticsService:
             filter_chips=self._package_filter_chip_responses(row),
         )
 
-    async def get_package_tests(self, db, *, package_id: int) -> PackageTestsResponse:
+    async def get_package_tests(
+        self,
+        db,
+        *,
+        package_id: int,
+        employee: EmployeeContext | None = None,
+        viewer_user_id: int | None = None,
+        viewer_parent_id: int | None = None,
+    ) -> PackageTestsResponse:
         package = await self._repository.get_package_by_id_basic(db, package_id=package_id)
         if package is None:
             raise AppError(status_code=404, error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND", message="Package does not exist")
+
+        await assert_custom_package_viewable(
+            db,
+            package,
+            employee=employee,
+            viewer_user_id=viewer_user_id,
+            viewer_parent_id=viewer_parent_id,
+        )
 
         group_rows = await self._repository.get_package_test_groups(db, package_id=package_id)
         groups = [self._to_group_response(group_row, tests=tests) for group_row, tests in group_rows]
@@ -1370,19 +1468,53 @@ class DiagnosticsService:
         endpoint: str,
     ) -> DiagnosticPackageResponse:
         is_custom = data.custom
+        owner_user_id = data.owner_user_id
         payload = data.model_dump(exclude_none=True)
         payload.pop("no_of_tests", None)
         payload.pop("custom", None)
+        payload.pop("owner_user_id", None)
         same_as_package_id = payload.pop("same_as_package_id", None)
         copy_test_groups_from_package_id = payload.pop("copy_test_groups_from_package_id", None)
         payload.pop("is_default_for_group", None)
 
         if employee is not None:
+            if owner_user_id is not None and not is_custom:
+                raise AppError(
+                    status_code=400,
+                    error_code="INVALID_INPUT",
+                    message="owner_user_id cannot be set when custom is false",
+                )
             if is_custom:
-                payload["created_by_user_id"] = current_user_id
+                if owner_user_id is None:
+                    raise AppError(
+                        status_code=422,
+                        error_code="INVALID_INPUT",
+                        message="owner_user_id is required for a custom package created by staff",
+                    )
+                owner_result = await db.execute(select(User).where(User.user_id == int(owner_user_id)))
+                owner_user = owner_result.scalar_one_or_none()
+                if owner_user is None:
+                    raise AppError(
+                        status_code=404,
+                        error_code="USER_NOT_FOUND",
+                        message="Owner user does not exist",
+                    )
+                if (owner_user.status or "").strip().lower() != "active":
+                    raise AppError(
+                        status_code=422,
+                        error_code="INVALID_INPUT",
+                        message="Owner user is not active",
+                    )
+                payload["created_by_user_id"] = int(owner_user_id)
             else:
                 payload["created_by_user_id"] = None
         else:
+            if owner_user_id is not None:
+                raise AppError(
+                    status_code=403,
+                    error_code="FORBIDDEN",
+                    message="Only staff can set owner_user_id",
+                )
             if not is_custom:
                 raise AppError(
                     status_code=403,

@@ -86,6 +86,7 @@ class DiagnosticPackageCreate(BaseModel):
     diagnostic_provider: Optional[str] = None
     external_package_code: Optional[str] = None
     custom: bool = False
+    owner_user_id: PositiveIntId | None = None
     report_duration_hours: Optional[int] = None
     collection_type: Optional[str] = None
     health_areas_covered: OptionalDiagnosticPackageMultilineText = None

@@ -318,6 +318,31 @@ class PaymentsService:
                     await db.rollback()
                     return {"_error": (400, f"User not found for line (user_id={member_user_id})")}
 
+                if (entity_type or "").strip() == "diagnostic_package":
+                    pkg_result = await db.execute(
+                        select(DiagnosticPackage).where(
+                            DiagnosticPackage.diagnostic_package_id == entity_id,
+                        )
+                    )
+                    pkg_row = pkg_result.scalar_one_or_none()
+                    if pkg_row is not None:
+                        from modules.diagnostics.package_access import assert_custom_package_bookable
+
+                        try:
+                            await assert_custom_package_bookable(
+                                db,
+                                pkg_row,
+                                caller_user_id=authenticated_user_id,
+                                member_user_id=member_user_id,
+                            )
+                        except Exception as exc:
+                            from core.exceptions import AppError
+
+                            if isinstance(exc, AppError):
+                                await db.rollback()
+                                return {"_error": (exc.status_code, exc.message)}
+                            raise
+
                 resolved = await _resolve_line_pricing(db, entity_type=entity_type, entity_id=entity_id)
                 if isinstance(resolved, dict) and resolved.get("_error"):
                     await db.rollback()
