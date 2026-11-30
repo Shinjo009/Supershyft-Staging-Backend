@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.listing import sanitize_list_search
@@ -14,10 +15,14 @@ from common.validation import ValidationError
 from core.dependencies import get_current_user, get_optional_user
 from core.exceptions import AppError
 from core.network import get_client_ip
-from core.rate_limit import limiter, user_onboard_rate_limit
+from core.rate_limit import auth_otp_rate_limit, limiter, user_onboard_rate_limit, verify_otp_rate_limit
+from core.security import decode_and_verify_jwt
+from core.subject_auth import ONBOARD_STATUS_PURPOSE, parse_subject_id
 from db.session import get_db
 from modules.auth.dependencies import get_auth_service
 from modules.auth.service import AuthService
+from modules.notifications.delivery_scheduler import get_delivery_scheduler
+from modules.notifications.otp_delivery_schedule import schedule_auth_otp_deliveries
 from modules.engagements.dependencies import get_engagement_feedback_service
 from modules.engagements.engagement_feedback_schemas import EngagementFeedbackSubmitRequest
 from modules.engagements.engagement_feedback_service import EngagementFeedbackService
@@ -45,6 +50,8 @@ from modules.users.schemas import (
     FamilyOnboardVerifyPayRequest,
     ImportMetsightsProfilesRequest,
     MetsightsSyncRecordsRequest,
+    OnboardSendOtpRequest,
+    OnboardVerifyOtpRequest,
     ParticipantJourneyCopyQuestionnairesRequest,
     UpcomingSlotResponse,
     PublicUserOnboardRequest,
@@ -63,6 +70,29 @@ from modules.users.service import UsersService
 
 
 router = APIRouter(prefix="/users", tags=["users"])
+_onboard_status_bearer = HTTPBearer(auto_error=False)
+
+
+def _require_onboard_status_token(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_onboard_status_bearer),
+) -> dict:
+    token: str | None = None
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        token = credentials.credentials
+    if not token:
+        raise AppError(status_code=401, error_code="AUTH_FAILED", message="Authentication failed")
+    try:
+        payload = decode_and_verify_jwt(token)
+        if payload.get("purpose") != ONBOARD_STATUS_PURPOSE:
+            raise ValueError("Not an onboard status token")
+        user_id = parse_subject_id(payload.get("sub"))
+    except Exception as exc:
+        raise AppError(status_code=401, error_code="AUTH_FAILED", message="Authentication failed") from exc
+    return {
+        "user_id": user_id,
+        "camp_code": payload.get("camp_code"),
+        "engagement_code": payload.get("engagement_code"),
+    }
 
 
 def _require_user_or_employee(
@@ -785,9 +815,64 @@ async def get_my_status(
     )
 
 
+@router.post("/onboard/send-otp")
+@limiter.limit(auth_otp_rate_limit)
+async def send_onboard_otp(
+    payload: OnboardSendOtpRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    users_service: UsersService = Depends(get_users_service),
+    auth_service: AuthService = Depends(get_auth_service),
+):
+    """Send OTP for onboard status; creates a stub user when the phone is new."""
+    result, delivery = await users_service.send_onboard_otp(
+        db,
+        auth_service=auth_service,
+        payload=payload,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("User-Agent", "unknown"),
+        endpoint=str(request.url.path),
+    )
+    await db.commit()
+    if delivery is not None:
+        await schedule_auth_otp_deliveries(
+            auth_service=auth_service,
+            db=db,
+            deliveries=[delivery],
+            request_phone=str(payload.phone),
+            request_email=str(payload.email) if payload.email else None,
+            notify_all_channels=True,
+        )
+        if not get_delivery_scheduler().defer_enabled:
+            await db.commit()
+    return success_response(result.model_dump())
+
+
+@router.post("/onboard/verify-otp")
+@limiter.limit(verify_otp_rate_limit)
+async def verify_onboard_otp(
+    payload: OnboardVerifyOtpRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    users_service: UsersService = Depends(get_users_service),
+    auth_service: AuthService = Depends(get_auth_service),
+):
+    """Verify onboard OTP and issue a short-lived status access token."""
+    result = await users_service.verify_onboard_otp(
+        db,
+        auth_service=auth_service,
+        payload=payload,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("User-Agent", "unknown"),
+        endpoint=str(request.url.path),
+    )
+    await db.commit()
+    return success_response(result.model_dump())
+
+
 @router.get("/onboard/status")
 @limiter.limit("10/minute")
-async def get_public_onboard_status(
+async def get_onboard_status(
     request: Request,
     phone: str | None = Query(default=None),
     email: str | None = Query(default=None),
@@ -795,15 +880,19 @@ async def get_public_onboard_status(
     engagement_code: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
     users_service: UsersService = Depends(get_users_service),
+    status_auth: dict = Depends(_require_onboard_status_token),
 ):
-    """Public lookup of masked user profiles and onboarding or questionnaire status for a camp or engagement."""
+    """Authenticated onboard status for the token user and their sub-profiles (unmasked)."""
     _ = request
     result = await users_service.get_onboard_status(
         db,
+        auth_user_id=int(status_auth["user_id"]),
         phone=phone,
         email=email,
         camp_code=camp_code,
         engagement_code=engagement_code,
+        token_camp_code=status_auth.get("camp_code"),
+        token_engagement_code=status_auth.get("engagement_code"),
     )
     return success_response(result.model_dump())
 

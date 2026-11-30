@@ -1,4 +1,4 @@
-"""Tests for public GET /users/onboard/status."""
+"""Tests for authenticated GET /users/onboard/status and onboard OTP routes."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 import pytest
 from sqlalchemy import select, text
 
-from common.masking import mask_email, mask_phone
+from core.config import settings
+from core.subject_auth import create_onboard_status_token
 from modules.assessments.models import (
     AssessmentCategoryProgress,
     AssessmentInstance,
@@ -26,6 +27,15 @@ def _camp_code(seed: int) -> str:
 def _url(**params: str) -> str:
     parts = [f"{key}={value}" for key, value in params.items()]
     return "/users/onboard/status?" + "&".join(parts)
+
+
+def _auth_headers(user_id: int, *, camp_code: str | None = None, engagement_code: str | None = None) -> dict[str, str]:
+    token, _expires = create_onboard_status_token(
+        user_id,
+        camp_code=camp_code,
+        engagement_code=engagement_code,
+    )
+    return {"Authorization": f"Bearer {token}"}
 
 
 async def _seed_core_packages(session) -> None:
@@ -134,78 +144,95 @@ async def _seed_engagement_bundle(
 
 
 @pytest.mark.asyncio
-async def test_onboard_status_requires_phone_or_email(async_client):
-    response = await async_client.get(_url(camp_code=_camp_code(1), engagement_code="EN00000001"))
-    assert response.status_code == 400
-    assert response.json()["error_code"] == "INVALID_INPUT"
+async def test_onboard_status_requires_auth(async_client, test_db_session):
+    user = User(user_id=98100, phone="9810000000", status="active", age=30)
+    test_db_session.add(user)
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98100, user=user)
+    await test_db_session.commit()
+
+    response = await async_client.get(_url(camp_code=camp_code or ""))
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_FAILED"
 
 
 @pytest.mark.asyncio
-async def test_onboard_status_requires_camp_or_engagement(async_client):
-    response = await async_client.get(_url(phone="9876543210"))
+async def test_onboard_status_requires_camp_or_engagement(async_client, test_db_session):
+    user = User(user_id=98101, phone="9810100000", status="active", age=30)
+    test_db_session.add(user)
+    await test_db_session.commit()
+
+    response = await async_client.get(_url(), headers=_auth_headers(98101))
     assert response.status_code == 400
     assert response.json()["error_code"] == "INVALID_INPUT"
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_unknown_engagement_code(async_client, test_db_session):
-    test_db_session.add(User(user_id=98101, phone="9810100000", email="a@example.com", status="active", age=30))
+    test_db_session.add(User(user_id=98102, phone="9810200000", email="a@example.com", status="active", age=30))
     await test_db_session.commit()
-    response = await async_client.get(_url(phone="9810100000", engagement_code="NOENG98101"))
+    response = await async_client.get(
+        _url(engagement_code="NOENG98102"),
+        headers=_auth_headers(98102, engagement_code="NOENG98102"),
+    )
     assert response.status_code == 404
     assert response.json()["error_code"] == "ENGAGEMENT_NOT_FOUND"
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_unknown_camp_code(async_client, test_db_session):
-    test_db_session.add(User(user_id=98102, phone="9810200000", status="active", age=30))
+    test_db_session.add(User(user_id=98103, phone="9810300000", status="active", age=30))
     await test_db_session.commit()
-    response = await async_client.get(_url(phone="9810200000", camp_code="UNKNOWNCAMP1"))
+    response = await async_client.get(
+        _url(camp_code="UNKNOWNCAMP1"),
+        headers=_auth_headers(98103, camp_code="UNKNOWNCAMP1"),
+    )
     assert response.status_code == 404
     assert response.json()["error_code"] == "CAMP_NOT_FOUND"
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_engagement_not_in_camp(async_client, test_db_session):
-    user = User(user_id=98103, phone="9810300000", status="active", age=30)
+    user = User(user_id=98104, phone="9810400000", status="active", age=30)
     test_db_session.add(user)
     await test_db_session.flush()
-    eng_a, camp_a = await _seed_engagement_bundle(test_db_session, seed=98103, user=user)
+    eng_a, camp_a = await _seed_engagement_bundle(test_db_session, seed=98104, user=user)
     eng_b, _ = await _seed_engagement_bundle(
         test_db_session,
-        seed=98104,
+        seed=98105,
         camp_no=int(eng_a.camp_no or 0) + 1,
-        engagement_code="EN0098104",
+        engagement_code="EN0098105",
     )
     await test_db_session.commit()
 
     response = await async_client.get(
-        _url(phone="9810300000", camp_code=camp_a or "", engagement_code=eng_b.engagement_code)
+        _url(camp_code=camp_a or "", engagement_code=eng_b.engagement_code),
+        headers=_auth_headers(98104, camp_code=camp_a or ""),
     )
     assert response.status_code == 400
     assert response.json()["error_code"] == "INVALID_INPUT"
 
 
 @pytest.mark.asyncio
-async def test_onboard_status_no_match_returns_empty(async_client, test_db_session):
-    user = User(user_id=98105, phone="9810500000", status="active", age=30)
-    test_db_session.add(user)
-    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98105)
+async def test_onboard_status_foreign_phone_forbidden(async_client, test_db_session):
+    owner = User(user_id=98106, phone="9810600000", status="active", age=30)
+    other = User(user_id=98107, phone="9810700000", status="active", age=30)
+    test_db_session.add_all([owner, other])
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98106, user=owner)
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9000000000", camp_code=camp_code or ""))
-    assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["profiles"] == []
-    assert data["onboarding_status"] == []
-    assert data["questionnaire_status"] == []
+    response = await async_client.get(
+        _url(phone="9810700000", camp_code=camp_code or ""),
+        headers=_auth_headers(98106, camp_code=camp_code or ""),
+    )
+    assert response.status_code == 403
+    assert response.json()["error_code"] == "FORBIDDEN"
 
 
 @pytest.mark.asyncio
-async def test_onboard_status_public_masks_and_no_auth(async_client, test_db_session):
+async def test_onboard_status_unmasked_and_auth(async_client, test_db_session):
     user = User(
-        user_id=98106,
-        phone="9810600000",
+        user_id=98108,
+        phone="9810800000",
         email="Status.User@Example.COM",
         first_name="Status",
         last_name="User",
@@ -215,75 +242,89 @@ async def test_onboard_status_public_masks_and_no_auth(async_client, test_db_ses
     test_db_session.add(user)
     await test_db_session.flush()
     _eng, camp_code = await _seed_engagement_bundle(
-        test_db_session, seed=98106, user=user, onboard=True, employee_id="E98106"
+        test_db_session, seed=98108, user=user, onboard=True, employee_id="E98108"
     )
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9810600000", camp_code=camp_code or ""))
+    response = await async_client.get(
+        _url(camp_code=camp_code or ""),
+        headers=_auth_headers(98108, camp_code=camp_code or ""),
+    )
     assert response.status_code == 200
     profile = response.json()["data"]["profiles"][0]
-    assert profile["phone"] == mask_phone(user.phone)
-    assert profile["email"] == mask_email(user.email)
-    assert profile["employee_id"] == "E98106"
+    assert profile["phone"] == "9810800000"
+    assert profile["email"] == "Status.User@Example.COM"
+    assert profile["employee_id"] == "E98108"
     assert response.json()["data"]["onboarding_status"][0]["is_participant"] is True
     assert response.json()["data"]["questionnaire_status"][0]["status"] == "NOT_STARTED"
 
 
 @pytest.mark.asyncio
-async def test_onboard_status_phone_sub_profiles_primary_first(async_client, test_db_session):
+async def test_onboard_status_phone_filter_within_allow_set(async_client, test_db_session):
     primary = User(
-        user_id=98107,
-        phone="+919810700007",
-        email="primary98107@example.com",
+        user_id=98109,
+        phone="+919810900009",
+        email="primary98109@example.com",
         first_name="Primary",
         status="active",
         age=40,
     )
     sub = User(
-        user_id=98108,
-        parent_id=98107,
-        phone="+919810700007",
-        email="sub98108@example.com",
+        user_id=98110,
+        parent_id=98109,
+        phone="+919810900009",
+        email="sub98110@example.com",
         first_name="Sub",
         status="active",
         age=12,
     )
     test_db_session.add_all([primary, sub])
     await test_db_session.flush()
-    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98107, user=primary, onboard=True)
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98109, user=primary, onboard=True)
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="+919810700007", camp_code=camp_code or ""))
-    assert response.status_code == 200
-    ids = [row["user_id"] for row in response.json()["data"]["profiles"]]
-    assert ids == [98107, 98108]
+    headers = _auth_headers(98109, camp_code=camp_code or "")
+    all_profiles = await async_client.get(_url(camp_code=camp_code or ""), headers=headers)
+    assert all_profiles.status_code == 200
+    assert [row["user_id"] for row in all_profiles.json()["data"]["profiles"]] == [98109, 98110]
+
+    filtered = await async_client.get(
+        _url(phone="+919810900009", camp_code=camp_code or ""),
+        headers=headers,
+    )
+    assert filtered.status_code == 200
+    assert [row["user_id"] for row in filtered.json()["data"]["profiles"]] == [98109, 98110]
 
 
 @pytest.mark.asyncio
-async def test_onboard_status_email_only_case_insensitive(async_client, test_db_session):
-    user = User(user_id=98109, phone="9810900000", email="MixedCase98109@Example.COM", status="active", age=28)
+async def test_onboard_status_email_filter_case_insensitive(async_client, test_db_session):
+    user = User(user_id=98111, phone="9811100000", email="MixedCase98111@Example.COM", status="active", age=28)
     test_db_session.add(user)
     await test_db_session.flush()
-    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98109, user=user, onboard=False)
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98111, user=user, onboard=False)
     await test_db_session.commit()
 
     response = await async_client.get(
-        _url(email="  mixedcase98109@example.com  ", camp_code=camp_code or "")
+        _url(email="  mixedcase98111@example.com  ", camp_code=camp_code or ""),
+        headers=_auth_headers(98111, camp_code=camp_code or ""),
     )
     assert response.status_code == 200
     assert len(response.json()["data"]["profiles"]) == 1
-    assert response.json()["data"]["profiles"][0]["user_id"] == 98109
+    assert response.json()["data"]["profiles"][0]["user_id"] == 98111
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_not_onboarded_questionnaire_null(async_client, test_db_session):
-    user = User(user_id=98110, phone="9811000000", status="active", age=30)
+    user = User(user_id=98112, phone="9811200000", status="active", age=30)
     test_db_session.add(user)
     await test_db_session.flush()
-    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98110, user=user, onboard=False)
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98112, user=user, onboard=False)
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9811000000", engagement_code=_eng.engagement_code))
+    response = await async_client.get(
+        _url(engagement_code=_eng.engagement_code),
+        headers=_auth_headers(98112, engagement_code=_eng.engagement_code),
+    )
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["onboarding_status"][0]["is_participant"] is False
@@ -292,45 +333,47 @@ async def test_onboard_status_not_onboarded_questionnaire_null(async_client, tes
 
 @pytest.mark.asyncio
 async def test_onboard_status_past_participant_fallback(async_client, test_db_session):
-    user = User(user_id=98111, phone="9811100000", status="active", age=33)
+    user = User(user_id=98113, phone="9811300000", status="active", age=33)
     test_db_session.add(user)
     await test_db_session.flush()
     past_eng, _ = await _seed_engagement_bundle(
         test_db_session,
-        seed=98111,
+        seed=98113,
         user=user,
         onboard=True,
-        employee_id="PAST98111",
+        employee_id="PAST98113",
     )
-    # Separate scoped engagement where user is not enrolled
-    scoped_eng, camp_code = await _seed_engagement_bundle(
+    scoped_eng, _camp_code = await _seed_engagement_bundle(
         test_db_session,
-        seed=98112,
+        seed=98114,
         camp_no=int(past_eng.camp_no or 0) + 99,
-        engagement_code="EN0098112",
+        engagement_code="EN0098114",
         user=None,
         onboard=False,
     )
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9811100000", engagement_code=scoped_eng.engagement_code))
+    response = await async_client.get(
+        _url(engagement_code=scoped_eng.engagement_code),
+        headers=_auth_headers(98113, engagement_code=scoped_eng.engagement_code),
+    )
     assert response.status_code == 200
     profile = response.json()["data"]["profiles"][0]
-    assert profile["employee_id"] == "PAST98111"
+    assert profile["employee_id"] == "PAST98113"
     assert profile["department"] == "Engineering"
     assert response.json()["data"]["onboarding_status"][0]["is_participant"] is False
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_questionnaire_completed(async_client, test_db_session):
-    user = User(user_id=98113, phone="9811300000", status="active", age=30)
+    user = User(user_id=98115, phone="9811500000", status="active", age=30)
     test_db_session.add(user)
     await test_db_session.flush()
     eng, camp_code = await _seed_engagement_bundle(
-        test_db_session, seed=98113, user=user, onboard=True, employee_id="E98113"
+        test_db_session, seed=98115, user=user, onboard=True, employee_id="E98115"
     )
     pkg_id = int(eng.assessment_package_id or 1)
-    cat_id = 900_000 + 98113
+    cat_id = 900_000 + 98115
     if await test_db_session.get(QuestionnaireCategory, cat_id) is None:
         test_db_session.add(
             QuestionnaireCategory(category_id=cat_id, category_key="cat_os", display_name="Cat", status="active")
@@ -357,19 +400,22 @@ async def test_onboard_status_questionnaire_completed(async_client, test_db_sess
     )
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9811300000", camp_code=camp_code or ""))
+    response = await async_client.get(
+        _url(camp_code=camp_code or ""),
+        headers=_auth_headers(98115, camp_code=camp_code or ""),
+    )
     assert response.status_code == 200
     assert response.json()["data"]["questionnaire_status"][0]["status"] == "COMPLETED"
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_questionnaire_in_progress(async_client, test_db_session):
-    user = User(user_id=98114, phone="9811400000", status="active", age=30)
+    user = User(user_id=98116, phone="9811600000", status="active", age=30)
     test_db_session.add(user)
     await test_db_session.flush()
-    eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98114, user=user, onboard=True)
+    eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98116, user=user, onboard=True)
     pkg_id = int(eng.assessment_package_id or 1)
-    cat_id = 900_000 + 98114
+    cat_id = 900_000 + 98116
     test_db_session.add(
         QuestionnaireCategory(category_id=cat_id, category_key="cat_os2", display_name="Cat2", status="active")
     )
@@ -384,7 +430,7 @@ async def test_onboard_status_questionnaire_in_progress(async_client, test_db_se
     )
     test_db_session.add(inst)
     await test_db_session.flush()
-    q_id = 900_000 + 98114
+    q_id = 900_000 + 98116
     test_db_session.add(
         QuestionnaireDefinition(
             question_id=q_id,
@@ -406,17 +452,20 @@ async def test_onboard_status_questionnaire_in_progress(async_client, test_db_se
     )
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9811400000", engagement_code=eng.engagement_code))
+    response = await async_client.get(
+        _url(engagement_code=eng.engagement_code),
+        headers=_auth_headers(98116, engagement_code=eng.engagement_code),
+    )
     assert response.status_code == 200
     assert response.json()["data"]["questionnaire_status"][0]["status"] == "IN_PROGRESS"
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_carried_forward_only_not_started(async_client, test_db_session):
-    user = User(user_id=98115, phone="9811500000", status="active", age=30)
+    user = User(user_id=98117, phone="9811700000", status="active", age=30)
     test_db_session.add(user)
     await test_db_session.flush()
-    eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98115, user=user, onboard=True)
+    eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98117, user=user, onboard=True)
     pkg_id = int(eng.assessment_package_id or 1)
     inst = AssessmentInstance(
         user_id=user.user_id,
@@ -427,8 +476,8 @@ async def test_onboard_status_carried_forward_only_not_started(async_client, tes
     )
     test_db_session.add(inst)
     await test_db_session.flush()
-    q_id = 900_000 + 98115
-    cat_id = 900_000 + 98115
+    q_id = 900_000 + 98117
+    cat_id = 900_000 + 98117
     test_db_session.add(
         QuestionnaireDefinition(
             question_id=q_id,
@@ -450,45 +499,130 @@ async def test_onboard_status_carried_forward_only_not_started(async_client, tes
     )
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9811500000", camp_code=camp_code or ""))
+    response = await async_client.get(
+        _url(camp_code=camp_code or ""),
+        headers=_auth_headers(98117, camp_code=camp_code or ""),
+    )
     assert response.status_code == 200
     assert response.json()["data"]["questionnaire_status"][0]["status"] == "NOT_STARTED"
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_camp_scope_multiple_engagements(async_client, test_db_session):
-    user = User(user_id=98116, phone="9811600000", status="active", age=30)
+    user = User(user_id=98118, phone="9811800000", status="active", age=30)
     test_db_session.add(user)
     await test_db_session.flush()
-    camp_no = 9_811_600_000
-    eng1, camp_code = await _seed_engagement_bundle(
-        test_db_session, seed=98116, user=user, onboard=True, camp_no=camp_no, engagement_code="EN0098116A"
+    camp_no = 9_811_800_000
+    _eng1, camp_code = await _seed_engagement_bundle(
+        test_db_session, seed=98118, user=user, onboard=True, camp_no=camp_no, engagement_code="EN0098118A"
     )
     await _seed_engagement_bundle(
         test_db_session,
-        seed=98117,
+        seed=98119,
         camp_no=camp_no,
-        engagement_code="EN0098116B",
+        engagement_code="EN0098118B",
         user=None,
         onboard=False,
     )
     await test_db_session.commit()
 
-    response = await async_client.get(_url(phone="9811600000", camp_code=camp_code or ""))
+    response = await async_client.get(
+        _url(camp_code=camp_code or ""),
+        headers=_auth_headers(98118, camp_code=camp_code or ""),
+    )
     assert response.status_code == 200
     assert response.json()["data"]["onboarding_status"][0]["is_participant"] is True
 
 
 @pytest.mark.asyncio
 async def test_onboard_status_rate_limited(async_client, test_db_session):
-    user = User(user_id=98118, phone="9811800000", status="active", age=30)
+    user = User(user_id=98120, phone="9812000000", status="active", age=30)
     test_db_session.add(user)
     await test_db_session.flush()
-    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98118, user=user)
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98120, user=user)
     await test_db_session.commit()
 
-    url = _url(phone="9811800000", camp_code=camp_code or "")
+    url = _url(camp_code=camp_code or "")
+    headers = _auth_headers(98120, camp_code=camp_code or "")
     last_status = 200
     for _ in range(11):
-        last_status = (await async_client.get(url)).status_code
+        last_status = (await async_client.get(url, headers=headers)).status_code
     assert last_status == 429
+
+
+@pytest.mark.asyncio
+async def test_onboard_send_otp_creates_unknown_user(async_client, test_db_session):
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98121)
+    await test_db_session.commit()
+
+    previous_bypass = settings.ALLOW_BYPASS_OTP
+    previous_code = settings.BYPASS_OTP
+    settings.ALLOW_BYPASS_OTP = True
+    settings.BYPASS_OTP = "654321"
+    try:
+        send = await async_client.post(
+            "/users/onboard/send-otp",
+            json={"phone": "9812100000", "camp_code": camp_code},
+        )
+        assert send.status_code == 200, send.text
+        body = send.json()["data"]
+        assert "session_id" in body
+        assert body["masked_phone"]
+
+        created = (
+            await test_db_session.execute(select(User).where(User.phone == "9812100000"))
+        ).scalar_one()
+        assert created.first_name == "Unknown"
+        assert created.last_name is not None
+        assert len(created.last_name) == 8
+
+        verify = await async_client.post(
+            "/users/onboard/verify-otp",
+            json={
+                "session_id": body["session_id"],
+                "otp": "654321",
+                "camp_code": camp_code,
+            },
+        )
+        assert verify.status_code == 200, verify.text
+        token = verify.json()["data"]["access_token"]
+        assert verify.json()["data"]["expires_in"] > 0
+
+        status = await async_client.get(
+            _url(camp_code=camp_code or ""),
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert status.status_code == 200
+        profiles = status.json()["data"]["profiles"]
+        assert len(profiles) == 1
+        assert profiles[0]["first_name"] == "Unknown"
+        assert profiles[0]["phone"] == "9812100000"
+    finally:
+        settings.ALLOW_BYPASS_OTP = previous_bypass
+        settings.BYPASS_OTP = previous_code
+
+
+@pytest.mark.asyncio
+async def test_onboard_send_otp_reuses_existing_user(async_client, test_db_session):
+    user = User(
+        user_id=98122,
+        phone="9812200000",
+        first_name="Existing",
+        last_name="Person",
+        status="active",
+        age=30,
+    )
+    test_db_session.add(user)
+    _eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98122, user=user)
+    await test_db_session.commit()
+
+    send = await async_client.post(
+        "/users/onboard/send-otp",
+        json={"phone": "9812200000", "camp_code": camp_code},
+    )
+    assert send.status_code == 200, send.text
+
+    refreshed = await test_db_session.get(User, 98122)
+    assert refreshed is not None
+    assert refreshed.first_name == "Existing"
+    assert refreshed.last_name == "Person"

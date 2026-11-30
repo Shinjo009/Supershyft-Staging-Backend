@@ -12,6 +12,9 @@ JwtSubjectTyp = Literal["user", "employee", "partner"]
 
 _VALID_TYPS = frozenset({"user", "employee", "partner"})
 
+ONBOARD_STATUS_PURPOSE = "onboard_status"
+ONBOARD_STATUS_TOKEN_TTL_MINUTES = 10
+
 
 def create_access_token(subject_id: int, typ: JwtSubjectTyp) -> str:
     """Issue an access JWT with ``sub`` and ``typ`` claims."""
@@ -23,6 +26,32 @@ def create_access_token(subject_id: int, typ: JwtSubjectTyp) -> str:
         {"sub": str(subject_id), "typ": typ},
         timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES),
     )
+
+
+def create_onboard_status_token(
+    user_id: int,
+    *,
+    camp_code: str | None = None,
+    engagement_code: str | None = None,
+) -> tuple[str, int]:
+    """Issue a short-lived JWT for GET /users/onboard/status after OTP verify.
+
+    Returns ``(access_token, expires_in_seconds)``.
+    """
+    if user_id <= 0:
+        raise ValueError("user_id must be positive")
+    expires_in = ONBOARD_STATUS_TOKEN_TTL_MINUTES * 60
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "typ": "user",
+        "purpose": ONBOARD_STATUS_PURPOSE,
+    }
+    if camp_code:
+        payload["camp_code"] = camp_code
+    if engagement_code:
+        payload["engagement_code"] = engagement_code
+    token = create_jwt_token(payload, timedelta(minutes=ONBOARD_STATUS_TOKEN_TTL_MINUTES))
+    return token, expires_in
 
 
 def parse_subject_id(subject: Any) -> int:

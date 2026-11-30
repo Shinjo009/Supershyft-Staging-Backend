@@ -11,9 +11,12 @@ from uuid import uuid4
 
 if TYPE_CHECKING:
     from modules.employee.service import EmployeeContext
+    from modules.auth.service import AuthService, OtpDelivery
 
 import logging
 import random
+import secrets
+import string
 from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import select, update
@@ -77,10 +80,14 @@ from modules.users.schemas import (
     FamilyOnboardStartResponse,
     FamilyOnboardVerifyPayRequest,
     UpcomingSlotResponse,
+    OnboardSendOtpRequest,
+    OnboardSendOtpResponse,
     OnboardStatusProfileItem,
     OnboardStatusParticipantItem,
     OnboardStatusQuestionnaireItem,
     OnboardStatusResponse,
+    OnboardVerifyOtpRequest,
+    OnboardVerifyOtpResponse,
     PublicUserOnboardRequest,
     SubProfileCreate,
     SubProfileUpdate,
@@ -5389,26 +5396,17 @@ class UsersService:
                 return "COMPLETED"
         return "IN_PROGRESS"
 
-    async def get_onboard_status(
+    async def _resolve_onboard_camp_engagement_scope(
         self,
         db: AsyncSession,
         *,
-        phone: str | None,
-        email: str | None,
         camp_code: str | None,
         engagement_code: str | None,
-    ) -> OnboardStatusResponse:
-        phone_q = self._trim_query_param(phone)
-        email_q = self._trim_query_param(email)
+    ) -> tuple[str | None, str | None, list[int]]:
+        """Validate camp/engagement codes and return normalized codes plus engagement id scope."""
         camp_q = self._trim_query_param(camp_code)
         engagement_q = self._trim_query_param(engagement_code)
 
-        if not phone_q and not email_q:
-            raise AppError(
-                status_code=400,
-                error_code="INVALID_INPUT",
-                message="At least one of phone or email is required",
-            )
         if not camp_q and not engagement_q:
             raise AppError(
                 status_code=400,
@@ -5454,19 +5452,205 @@ class UsersService:
         else:
             scope_engagement_ids = []
 
-        users: list[User] = []
-        if phone_q and email_q:
-            phone_candidates = _phone_lookup_candidates(phone_q, strict=False)
-            by_phone = await self._repository.list_users_by_phones(db, phone_candidates)
-            by_email = await self._repository.list_users_by_email_normalized(db, email_q)
-            email_ids = {int(user.user_id) for user in by_email}
-            users = [user for user in by_phone if int(user.user_id) in email_ids]
-        elif phone_q:
-            users = await self._repository.list_users_by_phones(db, _phone_lookup_candidates(phone_q, strict=False))
-        else:
-            users = await self._repository.list_users_by_email_normalized(db, email_q or "")
+        return camp_q, engagement_q, scope_engagement_ids
 
-        users = sorted(users, key=lambda user: (user.parent_id is not None, int(user.user_id)))
+    @staticmethod
+    def _random_onboard_last_name() -> str:
+        alphabet = string.ascii_letters + string.digits
+        return "".join(secrets.choice(alphabet) for _ in range(8))
+
+    async def _get_or_create_user_for_onboard_otp(
+        self,
+        db: AsyncSession,
+        *,
+        phone: str,
+        email: str | None,
+    ) -> User:
+        existing = await self.resolve_user_by_phone(db, phone)
+        if existing is not None:
+            if email and not (existing.email or "").strip():
+                existing = await self._repository.patch_missing_fields(
+                    db,
+                    user=existing,
+                    data={"email": str(email).strip()},
+                )
+            return existing
+
+        email_q = self._trim_query_param(str(email) if email is not None else None)
+        create_data = normalize_new_user_create_dict(
+            {
+                "phone": phone.strip(),
+                "email": email_q,
+                "first_name": "Unknown",
+                "last_name": self._random_onboard_last_name(),
+                "age": 18,
+                "status": "active",
+            }
+        )
+        user = User(**create_data)
+        return await self._repository.create_user(db, user)
+
+    async def send_onboard_otp(
+        self,
+        db: AsyncSession,
+        *,
+        auth_service: Any,
+        payload: OnboardSendOtpRequest,
+        ip_address: str,
+        user_agent: str,
+        endpoint: str,
+    ) -> tuple[OnboardSendOtpResponse, Any]:
+        camp_q, engagement_q, _scope = await self._resolve_onboard_camp_engagement_scope(
+            db,
+            camp_code=payload.camp_code,
+            engagement_code=payload.engagement_code,
+        )
+        _ = camp_q, engagement_q
+
+        user = await self._get_or_create_user_for_onboard_otp(
+            db,
+            phone=str(payload.phone),
+            email=str(payload.email) if payload.email is not None else None,
+        )
+        session_id, delivery = await auth_service.send_otp_for_user_id(
+            db,
+            user_id=int(user.user_id),
+            ip_address=ip_address,
+            user_agent=user_agent,
+            endpoint=endpoint,
+        )
+        return (
+            OnboardSendOtpResponse(session_id=session_id, masked_phone=mask_phone(user.phone)),
+            delivery,
+        )
+
+    async def verify_onboard_otp(
+        self,
+        db: AsyncSession,
+        *,
+        auth_service: Any,
+        payload: OnboardVerifyOtpRequest,
+        ip_address: str,
+        user_agent: str,
+        endpoint: str,
+    ) -> OnboardVerifyOtpResponse:
+        from core.subject_auth import create_onboard_status_token
+
+        camp_q, engagement_q, _scope = await self._resolve_onboard_camp_engagement_scope(
+            db,
+            camp_code=payload.camp_code,
+            engagement_code=payload.engagement_code,
+        )
+
+        session = await auth_service._repository.get_otp_session_by_id(db, int(payload.session_id))
+        if session is None:
+            raise AppError(
+                status_code=401,
+                error_code="AUTH_FAILED",
+                message="OTP expired or not found. Please request a new code.",
+            )
+
+        await auth_service.verify_otp_for_user_session(
+            db,
+            user_id=int(session.user_id),
+            session_id=int(payload.session_id),
+            otp=str(payload.otp).strip(),
+            ip_address=ip_address,
+            user_agent=user_agent,
+            endpoint=endpoint,
+        )
+
+        access_token, expires_in = create_onboard_status_token(
+            int(session.user_id),
+            camp_code=camp_q,
+            engagement_code=engagement_q,
+        )
+        return OnboardVerifyOtpResponse(access_token=access_token, expires_in=expires_in)
+
+    async def _allowed_onboard_status_users(self, db: AsyncSession, *, auth_user_id: int) -> list[User]:
+        """Token holder may see themselves and (if primary) their sub-profiles only."""
+        root = await self._repository.get_user_by_id(db, auth_user_id)
+        if root is None:
+            raise AppError(status_code=401, error_code="AUTH_FAILED", message="Authentication failed")
+
+        if root.parent_id is not None:
+            return [root]
+
+        children = await self._repository.get_profiles_as_primary(db, int(root.user_id))
+        users = [root, *children]
+        return sorted(users, key=lambda user: (user.parent_id is not None, int(user.user_id)))
+
+    def _filter_onboard_status_users(
+        self,
+        users: list[User],
+        *,
+        phone: str | None,
+        email: str | None,
+    ) -> list[User]:
+        phone_q = self._trim_query_param(phone)
+        email_q = self._trim_query_param(email)
+        if not phone_q and not email_q:
+            return users
+
+        filtered = list(users)
+        if phone_q:
+            phone_set = set(_phone_lookup_candidates(phone_q, strict=False))
+            filtered = [
+                user
+                for user in filtered
+                if phone_set.intersection(_phone_lookup_candidates(user.phone or "", strict=False))
+            ]
+        if email_q:
+            email_norm = email_q.lower()
+            filtered = [
+                user
+                for user in filtered
+                if (user.email or "").strip().lower() == email_norm
+            ]
+
+        if not filtered:
+            raise AppError(
+                status_code=403,
+                error_code="FORBIDDEN",
+                message="You do not have permission to view this profile",
+            )
+        return filtered
+
+    async def get_onboard_status(
+        self,
+        db: AsyncSession,
+        *,
+        auth_user_id: int,
+        phone: str | None,
+        email: str | None,
+        camp_code: str | None,
+        engagement_code: str | None,
+        token_camp_code: str | None = None,
+        token_engagement_code: str | None = None,
+    ) -> OnboardStatusResponse:
+        camp_q, engagement_q, scope_engagement_ids = await self._resolve_onboard_camp_engagement_scope(
+            db,
+            camp_code=camp_code,
+            engagement_code=engagement_code,
+        )
+
+        token_camp = self._trim_query_param(token_camp_code)
+        token_engagement = self._trim_query_param(token_engagement_code)
+        if token_camp and camp_q and token_camp != camp_q:
+            raise AppError(
+                status_code=403,
+                error_code="FORBIDDEN",
+                message="Access token is not valid for this camp",
+            )
+        if token_engagement and engagement_q and token_engagement != engagement_q:
+            raise AppError(
+                status_code=403,
+                error_code="FORBIDDEN",
+                message="Access token is not valid for this engagement",
+            )
+
+        allow_users = await self._allowed_onboard_status_users(db, auth_user_id=auth_user_id)
+        users = self._filter_onboard_status_users(allow_users, phone=phone, email=email)
         if not users:
             return OnboardStatusResponse(profiles=[], onboarding_status=[], questionnaire_status=[])
 
@@ -5518,8 +5702,8 @@ class UsersService:
                     user_id=uid,
                     first_name=user.first_name,
                     last_name=user.last_name,
-                    phone=mask_phone(user.phone),
-                    email=mask_email(user.email),
+                    phone=user.phone,
+                    email=user.email,
                     gender=normalize_gender_label(user.gender),
                     age=api_age_for_user(user),
                     employee_id=employee_id,

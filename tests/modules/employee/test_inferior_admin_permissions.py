@@ -146,6 +146,8 @@ def test_every_category_has_configurable_tasks():
         ("GET", "/blog/posts"),
         ("GET", "/blog/posts/{post_id}"),
         ("GET", "/users/onboard/status"),
+        ("POST", "/users/onboard/send-otp"),
+        ("POST", "/users/onboard/verify-otp"),
     ],
 )
 def test_operation_manifest_explicit_exclusions(method, path):

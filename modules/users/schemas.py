@@ -881,3 +881,44 @@ class OnboardStatusResponse(BaseModel):
     profiles: list[OnboardStatusProfileItem]
     onboarding_status: list[OnboardStatusParticipantItem]
     questionnaire_status: list[OnboardStatusQuestionnaireItem]
+
+
+class OnboardSendOtpRequest(BaseModel):
+    phone: PhoneStr
+    email: EmailStr | None = Field(default=None, max_length=254)
+    camp_code: OptionalSafeDisplayName = None
+    engagement_code: OptionalEngagementCode = None
+
+    @model_validator(mode="after")
+    def require_camp_or_engagement(self) -> OnboardSendOtpRequest:
+        camp = (self.camp_code or "").strip()
+        engagement = (self.engagement_code or "").strip()
+        if not camp and not engagement:
+            raise ValueError("At least one of camp_code or engagement_code is required")
+        return self
+
+
+class OnboardSendOtpResponse(BaseModel):
+    session_id: int
+    masked_phone: str
+
+
+class OnboardVerifyOtpRequest(BaseModel):
+    session_id: PositiveIntId
+    otp: str = Field(min_length=4, max_length=10)
+    camp_code: OptionalSafeDisplayName = None
+    engagement_code: OptionalEngagementCode = None
+
+    @model_validator(mode="after")
+    def require_camp_or_engagement(self) -> OnboardVerifyOtpRequest:
+        camp = (self.camp_code or "").strip()
+        engagement = (self.engagement_code or "").strip()
+        if not camp and not engagement:
+            raise ValueError("At least one of camp_code or engagement_code is required")
+        return self
+
+
+class OnboardVerifyOtpResponse(BaseModel):
+    access_token: str
+    expires_in: int
+    token_type: str = "bearer"
