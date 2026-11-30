@@ -16,6 +16,8 @@ def orange_http_method_for_url(api_url: str) -> str:
     if path.endswith("/order"):
         return "POST"
     if "serviceability" in path:
+        if "/v2/" in path:
+            return "POST"
         return "GET"
     return "POST"
 

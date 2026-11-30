@@ -6,6 +6,7 @@ from datetime import datetime, time
 from typing import Any
 
 from modules.diagnostics.models import DiagnosticPackage
+from modules.diagnostics.orange_health.order_catalog import OrangeHealthOrderCatalog
 
 
 def is_orange_health(pkg: DiagnosticPackage) -> bool:
@@ -53,6 +54,18 @@ def orange_health_gender(user_gender: str | None) -> str:
     return "other"
 
 
+def _patient_catalog_lines(catalog: OrangeHealthOrderCatalog) -> dict[str, list[dict[str, str]]]:
+    if catalog.mode == "package":
+        code = (catalog.package_id or "").strip()
+        if not code:
+            raise ValueError("Orange Health package catalog missing package_id")
+        return {"packages": [{"package_id": code}]}
+    lines = [{"test_id": str(tid).strip()} for tid in catalog.test_ids if str(tid).strip()]
+    if not lines:
+        raise ValueError("Orange Health tests catalog empty")
+    return {"tests": lines}
+
+
 def build_orange_health_order_payload(
     *,
     participant_address: str,
@@ -67,7 +80,7 @@ def build_orange_health_order_payload(
     patient_phone: str,
     age: int | str,
     gender: str,
-    package_code: str,
+    catalog: OrangeHealthOrderCatalog,
 ) -> dict[str, Any]:
     location: dict[str, str] = {}
     if latitude is not None and longitude is not None:
@@ -75,6 +88,7 @@ def build_orange_health_order_payload(
             "latitude": f"{round(float(latitude), 6):.6f}",
             "longitude": f"{round(float(longitude), 6):.6f}",
         }
+    patient_lines = _patient_catalog_lines(catalog)
     payload: dict[str, Any] = {
         "address": participant_address.strip(),
         "primary_patient_name": primary_name.strip(),
@@ -88,7 +102,7 @@ def build_orange_health_order_payload(
                 "patient_phone": patient_phone.strip(),
                 "age": str(age),
                 "gender": orange_health_gender(gender),
-                "packages": [{"package_id": package_code.strip()}],
+                **patient_lines,
             }
         ],
     }

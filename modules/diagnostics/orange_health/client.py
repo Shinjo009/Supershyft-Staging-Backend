@@ -33,6 +33,10 @@ def serviceability_api_url() -> str:
     return f"{_base_url()}/v1/partner/serviceability"
 
 
+def serviceability_v2_api_url() -> str:
+    return f"{_base_url()}/v2/partner/serviceability"
+
+
 def order_api_url() -> str:
     return f"{_base_url()}/v1/partner/order"
 
@@ -95,6 +99,37 @@ async def check_serviceability(
         "request_date": request_date,
     }
     return await _get_serviceability(url, params)
+
+
+async def check_serviceability_v2(payload: dict[str, Any]) -> dict[str, Any]:
+    """POST /v2/partner/serviceability (test/package validation + optional slots)."""
+    url = serviceability_v2_api_url()
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(
+            url,
+            json=payload,
+            headers={**_headers(), "Content-Type": "application/json"},
+        )
+    if resp.status_code == 401:
+        raise OrangeHealthApiError("Unauthorized", status_code=401, body=resp.text)
+    if resp.status_code == 404:
+        try:
+            data = resp.json()
+        except Exception:
+            data = {"status": resp.text}
+        raise _serviceability_not_serviceable_body(data, "Location is not serviceable")
+    if resp.status_code == 400:
+        try:
+            data = resp.json()
+        except Exception:
+            data = {"status": resp.text}
+        raise OrangeHealthApiError(
+            _format_api_error(data, "Bad request"),
+            status_code=400,
+            body=data,
+        )
+    resp.raise_for_status()
+    return resp.json()
 
 
 async def check_serviceability_by_pincode(

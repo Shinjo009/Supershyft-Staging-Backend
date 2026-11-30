@@ -599,7 +599,12 @@ class ConsoleService:
                     "PACKAGE_PROVIDER_UNSUPPORTED",
                     "The blood test package provider is not supported for booking.",
                 )
-            if not (pkg.external_package_code or "").strip():
+            from modules.diagnostics.healthians.deal_ids import is_custom_diagnostic_package
+
+            package_code_missing = not (pkg.external_package_code or "").strip()
+            if package_code_missing and not (
+                provider == "orange_health" and is_custom_diagnostic_package(pkg)
+            ):
                 if gender_label:
                     add_issue(
                         "PACKAGE_EXTERNAL_CODE_MISSING",
@@ -1616,6 +1621,7 @@ class ConsoleService:
                 user_id=user_id,
                 participant=participant,
                 blood_collection_date=blood_collection_date,
+                pkg=pkg,
             )
 
         if is_redcliffe(pkg):

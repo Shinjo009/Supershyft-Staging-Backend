@@ -11,6 +11,15 @@ from modules.diagnostics.orange_health.sync_log_payload import (
 )
 
 
+def test_orange_http_method_for_v2_serviceability_is_post():
+    assert (
+        orange_http_method_for_url(
+            "https://sandbox-partner-api.orangehealth.dev/v2/partner/serviceability"
+        )
+        == "POST"
+    )
+
+
 def test_orange_http_method_for_reschedule_is_patch():
     assert (
         orange_http_method_for_url(

@@ -733,12 +733,25 @@ async def get_available_slots(
                     "message": "Missing location on engagement",
                 })
                 continue
+            try:
+                from modules.diagnostics.orange_health.order_catalog import resolve_orange_health_order_catalog
+
+                oh_catalog = await resolve_orange_health_order_catalog(db, pkg)
+            except AppError as exc:
+                results.append({
+                    "user_id": user_id,
+                    "engagement_id": engagement_id,
+                    "status": "error",
+                    "message": exc.message,
+                })
+                continue
             slot_resp = await orange_health_flow.fetch_slots_for_location(
                 db,
                 blood_collection_date=blood_collection_date,
                 latitude=float(loc["lat"]),
                 longitude=float(loc["long"]),
                 engagement_id=engagement_id,
+                catalog=oh_catalog,
             )
             if slot_resp.get("status") != "success":
                 results.append({

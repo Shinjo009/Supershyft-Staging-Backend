@@ -12,12 +12,17 @@ from core.exceptions import AppError
 from db.transaction import release_request_transaction
 from modules.diagnostics.models import DiagnosticPackage
 from modules.diagnostics.orange_health import client as orange_health_client
-from modules.diagnostics.orange_health.client import order_api_url, serviceability_api_url
+from modules.diagnostics.orange_health.client import order_api_url, serviceability_api_url, serviceability_v2_api_url
 from modules.diagnostics.orange_health.booking_helpers import (
     apply_orange_health_response_to_booking_row,
     build_orange_health_order_payload,
     parse_orange_slot_time,
     slim_orange_health_slots,
+)
+from modules.diagnostics.orange_health.order_catalog import (
+    OrangeHealthOrderCatalog,
+    build_orange_health_serviceability_v2_body,
+    resolve_orange_health_order_catalog,
 )
 from modules.diagnostics.orange_health.client import OrangeHealthApiError
 from modules.diagnostics.orange_health.sync_log import log_orange_health_call
@@ -113,17 +118,31 @@ async def fetch_slots_for_location(
     longitude: float,
     engagement_id: int | None = None,
     engagement_code: str | None = None,
+    catalog: OrangeHealthOrderCatalog | None = None,
 ) -> dict[str, Any]:
     request_date = blood_collection_date.isoformat()
-    api_url = _serviceability_url()
-    req = {"latitude": latitude, "longitude": longitude, "request_date": request_date}
-    await release_request_transaction(db)
-    try:
-        resp = await orange_health_client.check_serviceability(
+    use_v2 = catalog is not None and catalog.mode == "tests"
+    if use_v2:
+        api_url = serviceability_v2_api_url()
+        req = build_orange_health_serviceability_v2_body(
             latitude=latitude,
             longitude=longitude,
             request_date=request_date,
+            catalog=catalog,
         )
+    else:
+        api_url = _serviceability_url()
+        req = {"latitude": latitude, "longitude": longitude, "request_date": request_date}
+    await release_request_transaction(db)
+    try:
+        if use_v2:
+            resp = await orange_health_client.check_serviceability_v2(req)
+        else:
+            resp = await orange_health_client.check_serviceability(
+                latitude=latitude,
+                longitude=longitude,
+                request_date=request_date,
+            )
     except Exception as exc:
         await log_orange_health_call(
             db,
@@ -188,9 +207,17 @@ async def create_booking_for_member(
     coll_row = await get_current_row(db, participant)
     sched = read_schedule_from_row(coll_row)
     slot_id = (sched["blood_collection_time_slot_id"] or "").strip()
-    package_code = (pkg.external_package_code or "").strip()
-    if not package_code or not slot_id:
-        return {"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "Missing slot or package code"}
+    if not slot_id:
+        return {"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "Missing slot"}
+    try:
+        catalog = await resolve_orange_health_order_catalog(db, pkg)
+    except AppError as exc:
+        return {
+            "user_id": user_id,
+            "engagement_id": engagement_id,
+            "status": "error",
+            "message": exc.message,
+        }
 
     first_name = (user.first_name or "").strip()
     last_name = outbound_last_name(user.last_name)
@@ -227,7 +254,7 @@ async def create_booking_for_member(
         patient_phone=phone,
         age=user.age,
         gender=user.gender or "",
-        package_code=package_code,
+        catalog=catalog,
     )
 
     await release_request_transaction(db)

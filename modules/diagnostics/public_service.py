@@ -461,12 +461,18 @@ async def public_available_slots(
         _assert_package_matches_provider(pkg, prov)
 
     if prov == "orange_health":
+        oh_catalog = None
+        if pkg is not None:
+            from modules.diagnostics.orange_health.order_catalog import resolve_orange_health_order_catalog
+
+            oh_catalog = await resolve_orange_health_order_catalog(db, pkg)
         slot_resp = await orange_health_flow.fetch_slots_for_location(
             db,
             blood_collection_date=slot_date,
             latitude=float(latitude),
             longitude=float(longitude),
             engagement_id=None,
+            catalog=oh_catalog,
         )
         if slot_resp.get("status") != "success":
             raise AppError(

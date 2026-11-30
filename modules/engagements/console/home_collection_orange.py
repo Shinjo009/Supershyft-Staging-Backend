@@ -19,7 +19,16 @@ from modules.diagnostics.orange_health.booking_helpers import (
     parse_orange_slot_time,
     slim_orange_health_slots,
 )
-from modules.diagnostics.orange_health.client import OrangeHealthApiError, order_api_url, serviceability_api_url
+from modules.diagnostics.orange_health.client import (
+    OrangeHealthApiError,
+    order_api_url,
+    serviceability_api_url,
+    serviceability_v2_api_url,
+)
+from modules.diagnostics.orange_health.order_catalog import (
+    build_orange_health_serviceability_v2_body,
+    resolve_orange_health_order_catalog,
+)
 from modules.diagnostics.orange_health.sync_log import (
     finalize_orange_health_sync_log_isolated,
     log_orange_health_call,
@@ -115,24 +124,39 @@ async def fetch_slots(
     user_id: int,
     participant: EngagementParticipant,
     blood_collection_date: date,
+    pkg: DiagnosticPackage,
 ) -> dict[str, Any]:
     if participant.latitude is None or participant.longitude is None:
         raise AppError(status_code=422, error_code="MISSING_LOCATION", message="Service availability has not been checked yet")
 
     request_date = blood_collection_date.isoformat()
-    api_url = _serviceability_url()
-    req = {
-        "latitude": float(participant.latitude),
-        "longitude": float(participant.longitude),
-        "request_date": request_date,
-    }
+    catalog = await resolve_orange_health_order_catalog(db, pkg)
+    use_v2 = catalog.mode == "tests"
+    if use_v2:
+        api_url = serviceability_v2_api_url()
+        req = build_orange_health_serviceability_v2_body(
+            latitude=float(participant.latitude),
+            longitude=float(participant.longitude),
+            request_date=request_date,
+            catalog=catalog,
+        )
+    else:
+        api_url = _serviceability_url()
+        req = {
+            "latitude": float(participant.latitude),
+            "longitude": float(participant.longitude),
+            "request_date": request_date,
+        }
     await release_request_transaction(db)
     try:
-        resp = await orange_health_client.check_serviceability(
-            latitude=req["latitude"],
-            longitude=req["longitude"],
-            request_date=request_date,
-        )
+        if use_v2:
+            resp = await orange_health_client.check_serviceability_v2(req)
+        else:
+            resp = await orange_health_client.check_serviceability(
+                latitude=req["latitude"],
+                longitude=req["longitude"],
+                request_date=request_date,
+            )
     except OrangeHealthApiError as exc:
         await log_orange_health_call(
             db,
@@ -240,9 +264,7 @@ async def create_booking(
     if not slot_id:
         raise AppError(status_code=422, error_code="SLOT_NOT_LOCKED", message="Blood collection slot is not locked")
 
-    package_code = (pkg.external_package_code or "").strip()
-    if not package_code:
-        raise AppError(status_code=422, error_code="INVALID_STATE", message="Diagnostic package has no external package code")
+    catalog = await resolve_orange_health_order_catalog(db, pkg)
 
     first_name = (user.first_name or "").strip()
     last_name = outbound_last_name(user.last_name)
@@ -279,7 +301,7 @@ async def create_booking(
         patient_phone=phone,
         age=user.age,
         gender=user.gender or "",
-        package_code=package_code,
+        catalog=catalog,
     )
 
     await release_request_transaction(db)
