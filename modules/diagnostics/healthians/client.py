@@ -144,8 +144,24 @@ async def get_booking_report(access_token: str, booking_id: str) -> dict:
     return data
 
 
+_cached_product_details: dict[tuple[str, int], tuple[float, dict]] = {}
+_PRODUCT_DETAILS_TTL_SECONDS = 15 * 60
+
+
+def clear_product_details_cache() -> None:
+    """Drop the in-process getProductDetails cache."""
+    _cached_product_details.clear()
+
+
 async def get_product_details(access_token: str, deal_type_id: int, *, deal_type: str = "package") -> dict:
-    """Fetch product details including constituents."""
+    """Fetch product details including constituents (short TTL in-process cache)."""
+    cache_key = (str(deal_type or "package").strip().lower(), int(deal_type_id))
+    cached = _cached_product_details.get(cache_key)
+    if cached is not None:
+        cached_at, payload = cached
+        if (time.monotonic() - cached_at) < _PRODUCT_DETAILS_TTL_SECONDS:
+            return payload
+
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.post(
             f"{settings.HEALTHIANS_BASE_URL}/toast4health/getProductDetails",
@@ -156,7 +172,9 @@ async def get_product_details(access_token: str, deal_type_id: int, *, deal_type
         data = resp.json()
     if not data.get("status"):
         raise RuntimeError(f"Healthians product details failed: {data}")
-    return data["data"]
+    product = data["data"]
+    _cached_product_details[cache_key] = (time.monotonic(), product)
+    return product
 
 
 async def check_serviceability_by_location_v2(

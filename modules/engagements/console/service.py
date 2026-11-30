@@ -833,7 +833,15 @@ class ConsoleService:
             user_gender=user.gender,
         )
         provider = (diagnostic_package.diagnostic_provider or "").strip()
-        if engagement.external_camp_id is None or not (diagnostic_package.external_package_code or "").strip():
+        from modules.diagnostics.healthians.deal_ids import (
+            is_custom_diagnostic_package,
+            resolve_healthians_deal_ids,
+        )
+
+        package_code_missing = not (diagnostic_package.external_package_code or "").strip()
+        if engagement.external_camp_id is None or (
+            package_code_missing and not is_custom_diagnostic_package(diagnostic_package)
+        ):
             raise AppError(
                 status_code=422,
                 error_code="MISSING_DIAGNOSTIC_CONFIG",
@@ -862,9 +870,7 @@ class ConsoleService:
         external_camp_id = engagement.external_camp_id
         engagement_sub_locality = (engagement.sub_locality or "").strip()
         engagement_address = (engagement.address or "").strip()
-        from modules.diagnostics.external_codes import healthians_package_deal_id
-
-        package_deal_id = healthians_package_deal_id(diagnostic_package.external_package_code)
+        package_deal_ids = await resolve_healthians_deal_ids(db, diagnostic_package)
         engagement_participant_id = participant.engagement_participant_id
         trimmed_barcode = barcode.strip()
 
@@ -982,7 +988,7 @@ class ConsoleService:
             "camp_id": external_camp_id,
             "slot": {"slot_id": ""},
             "sample_collected": "y",
-            "package": [{"deal_id": [package_deal_id]}],
+            "package": [{"deal_id": package_deal_ids}],
             "customer_calling_number": phone,
             "billing_cust_name": customer_name,
             "gender": gender,
@@ -1630,9 +1636,9 @@ class ConsoleService:
         has_female = 1 if user and (user.gender or "").strip().lower().startswith("f") else 0
 
         amount = float(pkg.original_price) if pkg.original_price else 0
-        from modules.diagnostics.external_codes import healthians_package_deal_id
+        from modules.diagnostics.healthians.deal_ids import resolve_healthians_deal_ids
 
-        deal_id = healthians_package_deal_id(pkg.external_package_code)
+        deal_ids = await resolve_healthians_deal_ids(db, pkg)
 
         payload: dict[str, Any] = {
             "slot_date": blood_collection_date.isoformat(),
@@ -1643,7 +1649,7 @@ class ConsoleService:
             "get_ppmc_slots": 0,
             "has_female_patient": has_female,
             "amount": amount,
-            "package": [{"deal_id": [deal_id]}],
+            "package": [{"deal_id": deal_ids}],
         }
 
         await release_request_transaction(db)
@@ -1922,9 +1928,9 @@ class ConsoleService:
         customer_name = f"{first_name} {last_name}".strip().upper()
         relation = (user.relationship or "self").strip() or "self"
         vendor_billing_user_id = str(participant.booked_by_user_id)
-        from modules.diagnostics.external_codes import healthians_package_deal_id
+        from modules.diagnostics.healthians.deal_ids import resolve_healthians_deal_ids
 
-        deal_id = healthians_package_deal_id(pkg.external_package_code)
+        deal_ids = await resolve_healthians_deal_ids(db, pkg)
         engagement_participant_id = participant.engagement_participant_id
 
         booking_payload: dict[str, Any] = {
@@ -1938,7 +1944,7 @@ class ConsoleService:
                 "contact_number": phone,
                 "email": (user.email or "").strip(),
             }],
-            "package": [{"deal_id": [deal_id]}],
+            "package": [{"deal_id": deal_ids}],
             "customer_calling_number": phone,
             "billing_cust_name": customer_name,
             "gender": gender,

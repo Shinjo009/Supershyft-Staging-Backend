@@ -17,7 +17,7 @@ from modules.bookings.service import (
     _slim_healthians_slot,
 )
 from modules.bookings import orange_health_flow, redcliffe_flow
-from modules.diagnostics.external_codes import healthians_package_deal_id
+from modules.diagnostics.healthians.deal_ids import resolve_healthians_deal_ids
 from modules.diagnostics.healthians import client as healthians_client
 from modules.diagnostics.orange_health import client as orange_health_client
 from modules.diagnostics.orange_health.booking_helpers import is_orange_health
@@ -506,7 +506,7 @@ async def public_available_slots(
         raise AppError(status_code=422, error_code="INVALID_INPUT", message="zone_id is required for healthians")
 
     amount = float(pkg.original_price) if pkg.original_price else 0
-    deal_id = healthians_package_deal_id(pkg.external_package_code)
+    deal_ids = await resolve_healthians_deal_ids(db, pkg)
     access_token = await _get_healthians_token()
     payload = {
         "slot_date": slot_date.isoformat(),
@@ -517,7 +517,7 @@ async def public_available_slots(
         "get_ppmc_slots": 0,
         "has_female_patient": 1 if has_female_patient else 0,
         "amount": amount,
-        "package": [{"deal_id": [deal_id]}],
+        "package": [{"deal_id": deal_ids}],
     }
     try:
         resp = await healthians_client.get_slots_by_location(access_token, payload)

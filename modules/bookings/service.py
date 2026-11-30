@@ -16,7 +16,10 @@ from core.config import settings
 from core.exceptions import AppError
 from db.transaction import release_request_transaction
 from modules.bookings import orange_health_flow, redcliffe_flow
-from modules.diagnostics.external_codes import healthians_package_deal_id
+from modules.diagnostics.healthians.deal_ids import (
+    is_custom_diagnostic_package,
+    resolve_healthians_deal_ids,
+)
 from modules.diagnostics.healthians import client as healthians_client
 from modules.diagnostics.healthians.sync_log import log_healthians_call
 from modules.diagnostics.models import DiagnosticPackage
@@ -261,14 +264,14 @@ async def _fetch_healthians_slots_for_booking(
     blood_collection_date: date,
     access_token: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    if not (pkg.external_package_code or "").strip():
+    if not (pkg.external_package_code or "").strip() and not is_custom_diagnostic_package(pkg):
         raise AppError(
             status_code=422,
             error_code="INVALID_PACKAGE",
             message="Diagnostic package is missing Healthians deal id",
         )
     amount = float(pkg.original_price or pkg.price or 0)
-    deal_id = healthians_package_deal_id(pkg.external_package_code)
+    deal_ids = await resolve_healthians_deal_ids(db, pkg)
     has_female = 1 if (user.gender or "").strip().lower().startswith("f") else 0
     loc = _healthians_location_for_slots(engagement, participant)
     loc, loc_error = await _ensure_healthians_zone_for_slots(
@@ -291,7 +294,7 @@ async def _fetch_healthians_slots_for_booking(
         "get_ppmc_slots": 0,
         "has_female_patient": has_female,
         "amount": amount,
-        "package": [{"deal_id": [deal_id]}],
+        "package": [{"deal_id": deal_ids}],
     }
 
     await release_request_transaction(db)
@@ -794,7 +797,7 @@ async def get_available_slots(
         has_female = 1 if user and (user.gender or "").strip().lower().startswith("f") else 0
 
         amount = float(pkg.original_price or pkg.price or 0)
-        if not (pkg.external_package_code or "").strip():
+        if not (pkg.external_package_code or "").strip() and not is_custom_diagnostic_package(pkg):
             results.append({
                 "user_id": user_id,
                 "engagement_id": engagement_id,
@@ -802,7 +805,16 @@ async def get_available_slots(
                 "message": "Diagnostic package is missing Healthians deal id",
             })
             continue
-        deal_id = healthians_package_deal_id(pkg.external_package_code)
+        try:
+            deal_ids = await resolve_healthians_deal_ids(db, pkg)
+        except AppError as exc:
+            results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "status": "error",
+                "message": exc.message,
+            })
+            continue
         loc = _healthians_location_for_slots(engagement, participant)
         loc, loc_error = await _ensure_healthians_zone_for_slots(
             db,
@@ -830,7 +842,7 @@ async def get_available_slots(
             "get_ppmc_slots": 0,
             "has_female_patient": has_female,
             "amount": amount,
-            "package": [{"deal_id": [deal_id]}],
+            "package": [{"deal_id": deal_ids}],
         }
 
         await release_request_transaction(db)
@@ -1934,7 +1946,16 @@ async def create_healthians_booking_after_payment(
         if user.date_of_birth:
             dob = user.date_of_birth.strftime("%d/%m/%Y")
 
-        deal_id = healthians_package_deal_id(pkg.external_package_code)
+        try:
+            deal_ids = await resolve_healthians_deal_ids(db, pkg)
+        except AppError as exc:
+            results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "status": "error",
+                "message": exc.message,
+            })
+            continue
         coll_row = await get_current_row(db, participant)
         sched = read_schedule_from_row(coll_row)
         relation = (user.relationship or "self").strip() or "self"
@@ -1981,7 +2002,7 @@ async def create_healthians_booking_after_payment(
                 "contact_number": phone,
                 "email": user_email,
             }],
-            "package": [{"deal_id": [deal_id]}],
+            "package": [{"deal_id": deal_ids}],
             "customer_calling_number": phone,
             "billing_cust_name": full_name.upper(),
             "gender": gender_code,
