@@ -94,8 +94,14 @@ from modules.engagements.slot_detail_dates import _blood_collection_section
 from modules.engagements.slot_info_repository import EngagementSlotInfoRepository
 from modules.experts.consultation_bookings_repository import ConsultationBookingsRepository
 from modules.experts.consultations import bookings_to_consultations_map, empty_consent, normalize_consultations_map, normalize_consent
+from modules.engagements.engagement_custom_packages import (
+    engagement_has_any_custom_package,
+    get_custom_package_owner_scope,
+    is_custom_diagnostic_package_id,
+)
 from modules.engagements.schemas import (
     EngagementCreateRequest,
+    EngagementCustomPackageOptionsResponse,
     EngagementParticipantUpdateRequest,
     EngagementRescheduleRequest,
     EngagementUpdateRequest,
@@ -1041,6 +1047,110 @@ class EngagementsService:
             ],
         }
 
+    async def get_custom_package_options_for_employee(
+        self,
+        db: AsyncSession,
+        *,
+        employee: EmployeeContext,
+        engagement_id: int,
+        diagnostics_service: Any,
+    ) -> EngagementCustomPackageOptionsResponse:
+        engagement = await self.get_engagement_details_for_employee(
+            db, employee=employee, engagement_id=engagement_id
+        )
+        scope = await get_custom_package_owner_scope(
+            db,
+            engagement,
+            engagements_repository=self._repository,
+            users_repository=self._users_repository,
+        )
+        if scope is None:
+            return EngagementCustomPackageOptionsResponse(eligible=False, groups=[], diagnostic_packages=[])
+
+        rows = await diagnostics_service._repository.get_all_packages(
+            db,
+            active_only=True,
+            public_only=False,
+            created_by_user_id=None,
+            created_by_user_ids=scope,
+            created_scope=None,
+            default_for_group_only=True,
+        )
+        existing_ids = {int(row.diagnostic_package_id) for row in rows}
+        for pid in (
+            engagement.diagnostic_package_id,
+            engagement.diagnostic_package_id_male,
+            engagement.diagnostic_package_id_female,
+        ):
+            if pid is None or int(pid) <= 0 or int(pid) in existing_ids:
+                continue
+            extra = await diagnostics_service._repository.get_package_by_id_basic(db, package_id=int(pid))
+            if extra is None or extra.created_by_user_id is None:
+                continue
+            rows.append(extra)
+            existing_ids.add(int(pid))
+
+        group_items = await diagnostics_service._package_rows_to_group_list_items(db, rows)
+        list_items = await diagnostics_service._package_rows_to_list_items(db, rows)
+        bootstrap = await diagnostics_service.diagnostic_packages_for_form_bootstrap(db, list_items)
+        list_by_id = {int(item.diagnostic_package_id): item for item in list_items}
+        for entry in bootstrap:
+            item = list_by_id.get(int(entry["diagnostic_package_id"]))
+            if item is not None:
+                entry["created_by_user_id"] = item.created_by_user_id
+
+        return EngagementCustomPackageOptionsResponse(
+            eligible=True,
+            groups=[item.model_dump() for item in group_items],
+            diagnostic_packages=bootstrap,
+        )
+
+    async def _validate_changed_custom_diagnostic_packages_for_engagement(
+        self,
+        db: AsyncSession,
+        engagement: Engagement,
+        *,
+        update_fields: dict,
+    ) -> None:
+        fields = (
+            ("diagnostic_package_id", "diagnostic_package_id"),
+            ("diagnostic_package_id_male", "diagnostic_package_id_male"),
+            ("diagnostic_package_id_female", "diagnostic_package_id_female"),
+        )
+        scope = await get_custom_package_owner_scope(
+            db,
+            engagement,
+            engagements_repository=self._repository,
+            users_repository=self._users_repository,
+        )
+        for payload_key, attr in fields:
+            if payload_key not in update_fields:
+                continue
+            new_value = update_fields[payload_key]
+            old_value = getattr(engagement, attr)
+            if new_value == old_value:
+                continue
+            if new_value is None or int(new_value) <= 0:
+                continue
+            if not await is_custom_diagnostic_package_id(db, int(new_value)):
+                continue
+            from modules.diagnostics.repository import DiagnosticsRepository
+
+            pkg = await DiagnosticsRepository().get_package_by_id_basic(db, package_id=int(new_value))
+            if pkg is None or pkg.created_by_user_id is None:
+                raise AppError(
+                    status_code=400,
+                    error_code="CUSTOM_PACKAGE_NOT_ALLOWED_FOR_ENGAGEMENT",
+                    message="Custom diagnostic package is not allowed for this engagement",
+                )
+            owner_id = int(pkg.created_by_user_id)
+            if scope is None or owner_id not in scope:
+                raise AppError(
+                    status_code=400,
+                    error_code="CUSTOM_PACKAGE_NOT_ALLOWED_FOR_ENGAGEMENT",
+                    message="Custom diagnostic package is not allowed for this engagement",
+                )
+
     async def resolve_healthians_zone_for_employee(
         self,
         db: AsyncSession,
@@ -1609,6 +1719,12 @@ class EngagementsService:
                         existing_slot_detail_id=engagement.slot_detail_id,
                         exclude_engagement_id=int(engagement.engagement_id),
                     )
+        await self._validate_changed_custom_diagnostic_packages_for_engagement(
+            db,
+            engagement,
+            update_fields=update_fields,
+        )
+
         if "assessment_package_id" in update_fields:
             engagement.assessment_package_id = payload.assessment_package_id
         if "diagnostic_package_id" in update_fields:
@@ -2458,6 +2574,27 @@ class EngagementsService:
         )
         if existing_participant is not None:
             raise AppError(status_code=409, error_code="ALREADY_ENROLLED", message="User is already enrolled in this engagement")
+
+        locked_result = await db.execute(
+            select(Engagement)
+            .where(Engagement.engagement_id == int(engagement.engagement_id))
+            .with_for_update()
+        )
+        locked_engagement = locked_result.scalar_one_or_none()
+        if locked_engagement is None:
+            raise AppError(status_code=404, error_code="ENGAGEMENT_NOT_FOUND", message="Engagement does not exist")
+        participant_count = await self.count_participants_for_engagement(
+            db, engagement_id=int(locked_engagement.engagement_id)
+        )
+        if participant_count >= 1 and await engagement_has_any_custom_package(db, locked_engagement):
+            raise AppError(
+                status_code=409,
+                error_code="CUSTOM_PACKAGE_ENGAGEMENT_SINGLE_PARTICIPANT",
+                message=(
+                    "This engagement uses a custom package and already has a participant. "
+                    "Another participant cannot be added."
+                ),
+            )
 
         camp_no = engagement.camp_no
         if camp_no is not None:
@@ -6197,7 +6334,11 @@ class EngagementsService:
                     base["reason"] = "already_enrolled"
             except AppError as exc:
                 base["status"] = "error"
-                base["reason"] = exc.message or exc.error_code or "assignment_failed"
+                if exc.error_code:
+                    base["reason"] = exc.message or exc.error_code
+                    base["error_code"] = exc.error_code
+                else:
+                    base["reason"] = exc.message or "assignment_failed"
             except IntegrityError:
                 base["status"] = "error"
                 base["reason"] = "database_constraint_violation"

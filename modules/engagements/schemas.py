@@ -701,3 +701,9 @@ class ClearParticipantClinicalDataRequest(BaseModel):
 
 # Backward-compatible alias
 EngagementParticipantDepartmentUpdateRequest = EngagementParticipantUpdateRequest
+
+
+class EngagementCustomPackageOptionsResponse(BaseModel):
+    eligible: bool
+    groups: list[dict[str, Any]] = Field(default_factory=list)
+    diagnostic_packages: list[dict[str, Any]] = Field(default_factory=list)

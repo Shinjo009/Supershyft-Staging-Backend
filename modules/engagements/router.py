@@ -512,6 +512,22 @@ async def get_engagement_details(
     )
 
 
+@router.get("/{engagement_id}/custom-package-options")
+async def get_engagement_custom_package_options(
+    engagement_id: int,
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+    engagements_service: EngagementsService = Depends(get_engagements_service),
+    diagnostics_service: DiagnosticsService = Depends(get_diagnostics_service),
+):
+    data = await engagements_service.get_custom_package_options_for_employee(
+        db,
+        employee=employee,
+        engagement_id=engagement_id,
+        diagnostics_service=diagnostics_service,
+    )
+    return success_response(data.model_dump())
+
 
 @router.put("/{engagement_id}")
 async def update_engagement(
