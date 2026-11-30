@@ -50,7 +50,7 @@ from modules.users.models import User, UserAddress, UserPreference
 from modules.users.repository import UsersRepository
 from modules.users.serializers import api_age_for_user
 from modules.engagements.blood_bookings_access import current_booking_id
-from modules.engagements.models import BloodCollectionType, EngagementKind, EngagementParticipant
+from modules.engagements.models import BloodCollectionType, Engagement, EngagementKind, EngagementParticipant
 from modules.engagements.onboarding_payload_repository import CampOnboardingPayloadRepository
 from modules.engagements.repository import EngagementsRepository
 from modules.engagements.slot_availability import find_active_cabin
@@ -5616,6 +5616,33 @@ class UsersService:
             )
         return filtered
 
+    @staticmethod
+    def _pick_primary_enrollment_for_onboard_status(
+        scoped_rows: list[EngagementParticipant],
+        engagements_by_id: dict[int, Engagement],
+    ) -> tuple[EngagementParticipant | None, Engagement | None]:
+        ordered = sorted(scoped_rows, key=lambda row: int(row.engagement_participant_id))
+        for row in ordered:
+            engagement = engagements_by_id.get(int(row.engagement_id))
+            if engagement is not None and engagement.assessment_package_id is not None:
+                return row, engagement
+        if not ordered:
+            return None, None
+        row = ordered[0]
+        return row, engagements_by_id.get(int(row.engagement_id))
+
+    @staticmethod
+    def _find_primary_assessment_instance(
+        instances: list,
+        *,
+        engagement_id: int,
+        package_id: int,
+    ):
+        for instance in instances:
+            if int(instance.engagement_id) == int(engagement_id) and int(instance.package_id) == int(package_id):
+                return instance
+        return None
+
     async def get_onboard_status(
         self,
         db: AsyncSession,
@@ -5627,6 +5654,9 @@ class UsersService:
         engagement_code: str | None,
         token_camp_code: str | None = None,
         token_engagement_code: str | None = None,
+        ip_address: str,
+        user_agent: str,
+        endpoint: str,
     ) -> OnboardStatusResponse:
         camp_q, engagement_q, scope_engagement_ids = await self._resolve_onboard_camp_engagement_scope(
             db,
@@ -5679,6 +5709,14 @@ class UsersService:
         for instance in assessment_instances:
             instances_by_user.setdefault(int(instance.user_id), []).append(instance)
 
+        engagements_by_id: dict[int, Engagement] = {}
+        if self._engagements_service is not None and scope_engagement_ids:
+            engagements_repo_scope = self._engagements_service._repository
+            for engagement_id in scope_engagement_ids:
+                engagement_row = await engagements_repo_scope.get_engagement_by_id(db, engagement_id)
+                if engagement_row is not None:
+                    engagements_by_id[int(engagement_id)] = engagement_row
+
         profiles: list[OnboardStatusProfileItem] = []
         onboarding_status: list[OnboardStatusParticipantItem] = []
         questionnaire_status: list[OnboardStatusQuestionnaireItem] = []
@@ -5719,18 +5757,56 @@ class UsersService:
             onboarding_status.append(OnboardStatusParticipantItem(user_id=uid, is_participant=is_participant))
 
             if not is_participant:
-                questionnaire_status.append(OnboardStatusQuestionnaireItem(user_id=uid, status=None))
+                questionnaire_status.append(
+                    OnboardStatusQuestionnaireItem(user_id=uid, status=None, assessment_instance_id=None)
+                )
                 continue
 
-            enrolled_ids = enrolled_engagement_ids_by_user.get(uid, set())
+            enrolled_participant, enrolled_engagement = self._pick_primary_enrollment_for_onboard_status(
+                scoped_rows,
+                engagements_by_id,
+            )
+            primary_package_id: int | None = None
+            if enrolled_engagement is not None and enrolled_engagement.assessment_package_id is not None:
+                primary_package_id = int(enrolled_engagement.assessment_package_id)
+
             picked_instance = None
-            for instance in instances_by_user.get(uid, []):
-                if int(instance.engagement_id) in enrolled_ids:
-                    picked_instance = instance
-                    break
+            assessment_instance_id: int | None = None
+            is_paid = bool(getattr(enrolled_participant, "paid", True)) if enrolled_participant is not None else False
+
+            if (
+                enrolled_participant is not None
+                and enrolled_engagement is not None
+                and primary_package_id is not None
+            ):
+                user_instances = instances_by_user.get(uid, [])
+                picked_instance = self._find_primary_assessment_instance(
+                    user_instances,
+                    engagement_id=int(enrolled_engagement.engagement_id),
+                    package_id=primary_package_id,
+                )
+                if is_paid and picked_instance is None and self._assessments_service is not None:
+                    picked_instance = await self._assessments_service.ensure_instance_assigned(
+                        db,
+                        user_id=uid,
+                        engagement_id=int(enrolled_engagement.engagement_id),
+                        package_id=primary_package_id,
+                        ip_address=ip_address,
+                        user_agent=user_agent,
+                        endpoint=endpoint,
+                    )
+                    instances_by_user.setdefault(uid, []).append(picked_instance)
+                if is_paid and picked_instance is not None:
+                    assessment_instance_id = int(picked_instance.assessment_instance_id)
 
             if picked_instance is None:
-                questionnaire_status.append(OnboardStatusQuestionnaireItem(user_id=uid, status="NOT_STARTED"))
+                questionnaire_status.append(
+                    OnboardStatusQuestionnaireItem(
+                        user_id=uid,
+                        status="NOT_STARTED",
+                        assessment_instance_id=assessment_instance_id,
+                    )
+                )
                 continue
 
             status_label = await self._derive_questionnaire_status_label(
@@ -5739,7 +5815,13 @@ class UsersService:
                 package_id=int(picked_instance.package_id),
                 instance_status=picked_instance.status,
             )
-            questionnaire_status.append(OnboardStatusQuestionnaireItem(user_id=uid, status=status_label))
+            questionnaire_status.append(
+                OnboardStatusQuestionnaireItem(
+                    user_id=uid,
+                    status=status_label,
+                    assessment_instance_id=assessment_instance_id,
+                )
+            )
 
         return OnboardStatusResponse(
             profiles=profiles,

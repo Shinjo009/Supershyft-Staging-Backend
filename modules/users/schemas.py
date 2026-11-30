@@ -875,6 +875,7 @@ class OnboardStatusParticipantItem(BaseModel):
 class OnboardStatusQuestionnaireItem(BaseModel):
     user_id: int
     status: QuestionnaireStatusLabel | None
+    assessment_instance_id: int | None = None
 
 
 class OnboardStatusResponse(BaseModel):

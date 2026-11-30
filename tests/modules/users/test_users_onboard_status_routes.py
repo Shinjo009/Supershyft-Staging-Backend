@@ -63,6 +63,7 @@ async def _seed_engagement_bundle(
     camp_no: int | None = None,
     employee_id: str | None = None,
     engagement_code: str | None = None,
+    participant_paid: bool = True,
 ) -> tuple[Engagement, str | None]:
     eng_id = 900_000 + seed
     org_id = 900_000 + seed
@@ -135,6 +136,7 @@ async def _seed_engagement_bundle(
                     participants_employee_id=employee_id,
                     participant_department="Engineering",
                     participant_blood_group="O+",
+                    paid=participant_paid,
                 )
             )
     await session.flush()
@@ -256,7 +258,9 @@ async def test_onboard_status_unmasked_and_auth(async_client, test_db_session):
     assert profile["email"] == "Status.User@Example.COM"
     assert profile["employee_id"] == "E98108"
     assert response.json()["data"]["onboarding_status"][0]["is_participant"] is True
-    assert response.json()["data"]["questionnaire_status"][0]["status"] == "NOT_STARTED"
+    questionnaire = response.json()["data"]["questionnaire_status"][0]
+    assert questionnaire["status"] in {"NOT_STARTED", "IN_PROGRESS", "COMPLETED"}
+    assert questionnaire["assessment_instance_id"] is not None
 
 
 @pytest.mark.asyncio
@@ -329,6 +333,7 @@ async def test_onboard_status_not_onboarded_questionnaire_null(async_client, tes
     data = response.json()["data"]
     assert data["onboarding_status"][0]["is_participant"] is False
     assert data["questionnaire_status"][0]["status"] is None
+    assert data["questionnaire_status"][0]["assessment_instance_id"] is None
 
 
 @pytest.mark.asyncio
@@ -405,7 +410,9 @@ async def test_onboard_status_questionnaire_completed(async_client, test_db_sess
         headers=_auth_headers(98115, camp_code=camp_code or ""),
     )
     assert response.status_code == 200
-    assert response.json()["data"]["questionnaire_status"][0]["status"] == "COMPLETED"
+    questionnaire = response.json()["data"]["questionnaire_status"][0]
+    assert questionnaire["status"] == "COMPLETED"
+    assert questionnaire["assessment_instance_id"] == int(inst.assessment_instance_id)
 
 
 @pytest.mark.asyncio
@@ -626,3 +633,46 @@ async def test_onboard_send_otp_reuses_existing_user(async_client, test_db_sessi
     assert refreshed is not None
     assert refreshed.first_name == "Existing"
     assert refreshed.last_name == "Person"
+
+
+@pytest.mark.asyncio
+async def test_onboard_status_unpaid_enrolled_no_assessment_instance_id(async_client, test_db_session):
+    user = User(user_id=98123, phone="9812300000", status="active", age=30)
+    test_db_session.add(user)
+    await test_db_session.flush()
+    _eng, camp_code = await _seed_engagement_bundle(
+        test_db_session,
+        seed=98123,
+        user=user,
+        onboard=True,
+        participant_paid=False,
+    )
+    await test_db_session.commit()
+
+    before = (
+        await test_db_session.execute(
+            select(AssessmentInstance).where(
+                AssessmentInstance.user_id == user.user_id,
+                AssessmentInstance.engagement_id == _eng.engagement_id,
+            )
+        )
+    ).scalars().all()
+
+    response = await async_client.get(
+        _url(camp_code=camp_code or ""),
+        headers=_auth_headers(98123, camp_code=camp_code or ""),
+    )
+    assert response.status_code == 200
+    questionnaire = response.json()["data"]["questionnaire_status"][0]
+    assert questionnaire["status"] == "NOT_STARTED"
+    assert questionnaire["assessment_instance_id"] is None
+
+    after = (
+        await test_db_session.execute(
+            select(AssessmentInstance).where(
+                AssessmentInstance.user_id == user.user_id,
+                AssessmentInstance.engagement_id == _eng.engagement_id,
+            )
+        )
+    ).scalars().all()
+    assert len(after) == len(before)

@@ -893,7 +893,11 @@ async def get_onboard_status(
         engagement_code=engagement_code,
         token_camp_code=status_auth.get("camp_code"),
         token_engagement_code=status_auth.get("engagement_code"),
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("User-Agent", "unknown"),
+        endpoint=str(request.url.path),
     )
+    await db.commit()
     return success_response(result.model_dump())
 
 
