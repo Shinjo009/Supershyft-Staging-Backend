@@ -5534,9 +5534,9 @@ class UsersService:
         user_agent: str,
         endpoint: str,
     ) -> OnboardVerifyOtpResponse:
-        from core.subject_auth import create_onboard_status_token
+        from modules.users.schemas import OnboardVerifyOtpVerifyTokens
 
-        camp_q, engagement_q, _scope = await self._resolve_onboard_camp_engagement_scope(
+        await self._resolve_onboard_camp_engagement_scope(
             db,
             camp_code=payload.camp_code,
             engagement_code=payload.engagement_code,
@@ -5550,9 +5550,10 @@ class UsersService:
                 message="OTP expired or not found. Please request a new code.",
             )
 
+        user_id = int(session.user_id)
         await auth_service.verify_otp_for_user_session(
             db,
-            user_id=int(session.user_id),
+            user_id=user_id,
             session_id=int(payload.session_id),
             otp=str(payload.otp).strip(),
             ip_address=ip_address,
@@ -5560,12 +5561,20 @@ class UsersService:
             endpoint=endpoint,
         )
 
-        access_token, expires_in = create_onboard_status_token(
-            int(session.user_id),
-            camp_code=camp_q,
-            engagement_code=engagement_q,
+        tokens = await auth_service.issue_tokens_for_user(
+            db,
+            user_id=user_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            endpoint=endpoint,
         )
-        return OnboardVerifyOtpResponse(access_token=access_token, expires_in=expires_in)
+        return OnboardVerifyOtpResponse(
+            user_id=user_id,
+            tokens=OnboardVerifyOtpVerifyTokens(
+                access_token=tokens.access_token,
+                refresh_token=tokens.refresh_token,
+            ),
+        )
 
     async def _allowed_onboard_status_users(self, db: AsyncSession, *, auth_user_id: int) -> list[User]:
         """Token holder may see themselves and (if primary) their sub-profiles only."""
@@ -5652,32 +5661,15 @@ class UsersService:
         email: str | None,
         camp_code: str | None,
         engagement_code: str | None,
-        token_camp_code: str | None = None,
-        token_engagement_code: str | None = None,
         ip_address: str,
         user_agent: str,
         endpoint: str,
     ) -> OnboardStatusResponse:
-        camp_q, engagement_q, scope_engagement_ids = await self._resolve_onboard_camp_engagement_scope(
+        _camp_q, _engagement_q, scope_engagement_ids = await self._resolve_onboard_camp_engagement_scope(
             db,
             camp_code=camp_code,
             engagement_code=engagement_code,
         )
-
-        token_camp = self._trim_query_param(token_camp_code)
-        token_engagement = self._trim_query_param(token_engagement_code)
-        if token_camp and camp_q and token_camp != camp_q:
-            raise AppError(
-                status_code=403,
-                error_code="FORBIDDEN",
-                message="Access token is not valid for this camp",
-            )
-        if token_engagement and engagement_q and token_engagement != engagement_q:
-            raise AppError(
-                status_code=403,
-                error_code="FORBIDDEN",
-                message="Access token is not valid for this engagement",
-            )
 
         allow_users = await self._allowed_onboard_status_users(db, auth_user_id=auth_user_id)
         users = self._filter_onboard_status_users(allow_users, phone=phone, email=email)

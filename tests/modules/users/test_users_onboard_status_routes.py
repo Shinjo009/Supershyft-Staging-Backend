@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select, text
 
 from core.config import settings
-from core.subject_auth import create_onboard_status_token
+from core.subject_auth import create_access_token
 from modules.assessments.models import (
     AssessmentCategoryProgress,
     AssessmentInstance,
@@ -30,11 +30,8 @@ def _url(**params: str) -> str:
 
 
 def _auth_headers(user_id: int, *, camp_code: str | None = None, engagement_code: str | None = None) -> dict[str, str]:
-    token, _expires = create_onboard_status_token(
-        user_id,
-        camp_code=camp_code,
-        engagement_code=engagement_code,
-    )
+    _ = camp_code, engagement_code
+    token = create_access_token(user_id, "user")
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -592,18 +589,34 @@ async def test_onboard_send_otp_creates_unknown_user(async_client, test_db_sessi
             },
         )
         assert verify.status_code == 200, verify.text
-        token = verify.json()["data"]["access_token"]
-        assert verify.json()["data"]["expires_in"] > 0
+        verify_data = verify.json()["data"]
+        assert verify_data["user_id"] == int(created.user_id)
+        tokens = verify_data["tokens"]
+        assert tokens["access_token"]
+        assert tokens["refresh_token"]
+        assert tokens["token_type"] == "bearer"
 
         status = await async_client.get(
             _url(camp_code=camp_code or ""),
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
         )
         assert status.status_code == 200
         profiles = status.json()["data"]["profiles"]
         assert len(profiles) == 1
         assert profiles[0]["first_name"] == "Unknown"
         assert profiles[0]["phone"] == "9812100000"
+
+        refresh = await async_client.post(
+            "/auth/refresh-token",
+            json={"refresh_token": tokens["refresh_token"]},
+        )
+        assert refresh.status_code == 200, refresh.text
+        new_access = refresh.json()["data"]["tokens"]["access_token"]
+        status_after_refresh = await async_client.get(
+            _url(camp_code=camp_code or ""),
+            headers={"Authorization": f"Bearer {new_access}"},
+        )
+        assert status_after_refresh.status_code == 200
     finally:
         settings.ALLOW_BYPASS_OTP = previous_bypass
         settings.BYPASS_OTP = previous_code

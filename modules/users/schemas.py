@@ -919,7 +919,12 @@ class OnboardVerifyOtpRequest(BaseModel):
         return self
 
 
-class OnboardVerifyOtpResponse(BaseModel):
+class OnboardVerifyOtpVerifyTokens(BaseModel):
     access_token: str
-    expires_in: int
+    refresh_token: str
     token_type: str = "bearer"
+
+
+class OnboardVerifyOtpResponse(BaseModel):
+    user_id: int
+    tokens: OnboardVerifyOtpVerifyTokens

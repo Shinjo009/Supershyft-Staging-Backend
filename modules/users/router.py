@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, Query, Request
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.listing import sanitize_list_search
@@ -16,8 +15,6 @@ from core.dependencies import get_current_user, get_optional_user
 from core.exceptions import AppError
 from core.network import get_client_ip
 from core.rate_limit import auth_otp_rate_limit, limiter, user_onboard_rate_limit, verify_otp_rate_limit
-from core.security import decode_and_verify_jwt
-from core.subject_auth import ONBOARD_STATUS_PURPOSE, parse_subject_id
 from db.session import get_db
 from modules.auth.dependencies import get_auth_service
 from modules.auth.service import AuthService
@@ -70,29 +67,6 @@ from modules.users.service import UsersService
 
 
 router = APIRouter(prefix="/users", tags=["users"])
-_onboard_status_bearer = HTTPBearer(auto_error=False)
-
-
-def _require_onboard_status_token(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_onboard_status_bearer),
-) -> dict:
-    token: str | None = None
-    if credentials is not None and credentials.scheme.lower() == "bearer":
-        token = credentials.credentials
-    if not token:
-        raise AppError(status_code=401, error_code="AUTH_FAILED", message="Authentication failed")
-    try:
-        payload = decode_and_verify_jwt(token)
-        if payload.get("purpose") != ONBOARD_STATUS_PURPOSE:
-            raise ValueError("Not an onboard status token")
-        user_id = parse_subject_id(payload.get("sub"))
-    except Exception as exc:
-        raise AppError(status_code=401, error_code="AUTH_FAILED", message="Authentication failed") from exc
-    return {
-        "user_id": user_id,
-        "camp_code": payload.get("camp_code"),
-        "engagement_code": payload.get("engagement_code"),
-    }
 
 
 def _require_user_or_employee(
@@ -879,20 +853,17 @@ async def get_onboard_status(
     camp_code: str | None = Query(default=None),
     engagement_code: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_user),
     users_service: UsersService = Depends(get_users_service),
-    status_auth: dict = Depends(_require_onboard_status_token),
 ):
     """Authenticated onboard status for the token user and their sub-profiles (unmasked)."""
-    _ = request
     result = await users_service.get_onboard_status(
         db,
-        auth_user_id=int(status_auth["user_id"]),
+        auth_user_id=int(current_user.user_id),
         phone=phone,
         email=email,
         camp_code=camp_code,
         engagement_code=engagement_code,
-        token_camp_code=status_auth.get("camp_code"),
-        token_engagement_code=status_auth.get("engagement_code"),
         ip_address=get_client_ip(request),
         user_agent=request.headers.get("User-Agent", "unknown"),
         endpoint=str(request.url.path),
