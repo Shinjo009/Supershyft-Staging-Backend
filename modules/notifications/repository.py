@@ -101,6 +101,15 @@ class NotificationsRepository:
         )
         return int(result.scalar_one())
 
+    async def delete_notifications_for_service_key(
+        self, db: AsyncSession, *, service_key: str
+    ) -> int:
+        result = await db.execute(
+            delete(Notification).where(Notification.service_key == service_key)
+        )
+        await db.flush()
+        return int(result.rowcount or 0)
+
     async def list_service_keys_with_notification_logs(
         self, db: AsyncSession,
     ) -> set[str]:

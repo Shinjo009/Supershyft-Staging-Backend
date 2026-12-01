@@ -885,9 +885,7 @@ class NotificationsService:
         return await self._repo.list_services(db, page=page, limit=limit)
 
     async def _blocked_service_keys(self, db: AsyncSession) -> set[str]:
-        binding_keys = await self._repo.list_service_keys_used_in_event_bindings(db)
-        log_keys = await self._repo.list_service_keys_with_notification_logs(db)
-        return binding_keys | log_keys
+        return await self._repo.list_service_keys_used_in_event_bindings(db)
 
     async def service_can_delete(self, db: AsyncSession, *, service_key: str) -> bool:
         blocked = await self._blocked_service_keys(db)
@@ -1027,15 +1025,9 @@ class NotificationsService:
                 error_code="CONFLICT",
                 message="Cannot delete a service that is used in notification events.",
             )
-        in_use = await self._repo.count_notifications_for_service_key(
+        await self._repo.delete_notifications_for_service_key(
             db, service_key=svc.service_key
         )
-        if in_use > 0:
-            raise AppError(
-                status_code=409,
-                error_code="CONFLICT",
-                message="Cannot delete a service that has sent notifications. Delete those notifications first.",
-            )
         deleted = await self._repo.delete_service(
             db, notification_service_id=notification_service_id
         )

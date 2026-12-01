@@ -1,4 +1,8 @@
-"""Tests for notification service delete gating and can_delete on list."""
+"""Tests for notification service delete gating and can_delete on list.
+
+can_delete is false only when service_key appears in event bindings
+(notification_events or engagement_notifications), not when logs exist alone.
+"""
 
 from __future__ import annotations
 
@@ -219,7 +223,9 @@ async def test_list_and_delete_blocked_by_engagement_notification(
 
 
 @pytest.mark.asyncio
-async def test_list_and_delete_blocked_by_notification_logs(async_client, test_db_session):
+async def test_list_and_delete_succeeds_when_only_notification_logs_exist(
+    async_client, test_db_session
+):
     await _seed_employee(test_db_session, user_id=98105, employee_id=98105)
     sid = await _seed_service(
         test_db_session, service_key="svc-has-logs", display_name="Has Logs"
@@ -241,11 +247,25 @@ async def test_list_and_delete_blocked_by_notification_logs(async_client, test_d
         headers=_auth_header(98105),
     )
     item = _find_service(list_resp.json()["data"], "svc-has-logs")
-    assert item["can_delete"] is False
+    assert item["can_delete"] is True
 
     del_resp = await async_client.delete(
         f"/notifications/services/{sid}",
         headers=_auth_header(98105),
     )
-    assert del_resp.status_code == 409
-    assert "sent notifications" in del_resp.json()["message"].lower()
+    assert del_resp.status_code == 200
+    assert del_resp.json()["data"]["deleted"] is True
+
+    row = await test_db_session.execute(
+        text(
+            "SELECT notification_service_id FROM notification_services WHERE service_key = :sk"
+        ),
+        {"sk": "svc-has-logs"},
+    )
+    assert row.scalar_one_or_none() is None
+
+    log_count = await test_db_session.execute(
+        text("SELECT COUNT(*) FROM notifications WHERE service_key = :sk"),
+        {"sk": "svc-has-logs"},
+    )
+    assert int(log_count.scalar_one()) == 0
