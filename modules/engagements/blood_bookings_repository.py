@@ -139,6 +139,23 @@ class BloodBookingsRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_current_collections_map(
+        self,
+        db: AsyncSession,
+        *,
+        engagement_participant_ids: list[int],
+    ) -> dict[int, ParticipantBloodBooking]:
+        if not engagement_participant_ids:
+            return {}
+        curr_sq = current_blood_booking_subquery()
+        result = await db.execute(
+            select(ParticipantBloodBooking)
+            .join(curr_sq, ParticipantBloodBooking.id == curr_sq.c.id)
+            .where(ParticipantBloodBooking.engagement_participant_id.in_(engagement_participant_ids))
+        )
+        rows = list(result.scalars().all())
+        return {int(row.engagement_participant_id): row for row in rows}
+
     async def set_collected_at_if_empty(
         self,
         db: AsyncSession,

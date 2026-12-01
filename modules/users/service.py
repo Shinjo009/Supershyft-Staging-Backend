@@ -50,6 +50,11 @@ from modules.users.models import User, UserAddress, UserPreference
 from modules.users.repository import UsersRepository
 from modules.users.serializers import api_age_for_user
 from modules.engagements.blood_bookings_access import current_booking_id
+from modules.engagements.blood_bookings_repository import (
+    BloodBookingsRepository,
+    blood_booking_to_participant_fields,
+)
+from modules.experts.consultation_bookings_repository import ConsultationBookingsRepository
 from modules.engagements.models import BloodCollectionType, Engagement, EngagementKind, EngagementParticipant
 from modules.engagements.onboarding_payload_repository import CampOnboardingPayloadRepository
 from modules.engagements.repository import EngagementsRepository
@@ -5682,6 +5687,23 @@ class UsersService:
         return filtered
 
     @staticmethod
+    def _onboard_consultations_want_map(
+        engagement: Engagement | None,
+        bookings: list,
+    ) -> dict[str, bool]:
+        raw = (
+            engagement.consultations
+            if engagement is not None and isinstance(engagement.consultations, dict)
+            else {}
+        )
+        want_by_type = {str(booking.expert_type): bool(booking.want) for booking in bookings}
+        return {
+            str(expert_type): want_by_type.get(str(expert_type), False)
+            for expert_type, enabled in raw.items()
+            if enabled is True
+        }
+
+    @staticmethod
     def _pick_primary_enrollment_for_onboard_status(
         scoped_rows: list[EngagementParticipant],
         engagements_by_id: dict[int, Engagement],
@@ -5765,6 +5787,32 @@ class UsersService:
                 if engagement_row is not None:
                     engagements_by_id[int(engagement_id)] = engagement_row
 
+        primary_enrollment_by_user: dict[int, tuple[EngagementParticipant, Engagement | None]] = {}
+        primary_ep_ids: list[int] = []
+        for user in users:
+            uid = int(user.user_id)
+            scoped_rows = participants_by_user.get(uid, [])
+            if not scoped_rows:
+                continue
+            enrolled_participant, enrolled_engagement = self._pick_primary_enrollment_for_onboard_status(
+                scoped_rows,
+                engagements_by_id,
+            )
+            if enrolled_participant is None:
+                continue
+            ep_id = int(enrolled_participant.engagement_participant_id)
+            primary_enrollment_by_user[uid] = (enrolled_participant, enrolled_engagement)
+            primary_ep_ids.append(ep_id)
+
+        blood_by_ep = await BloodBookingsRepository().get_current_collections_map(
+            db,
+            engagement_participant_ids=primary_ep_ids,
+        )
+        consultations_by_ep = await ConsultationBookingsRepository().get_for_participants_batch(
+            db,
+            primary_ep_ids,
+        )
+
         profiles: list[OnboardStatusProfileItem] = []
         onboarding_status: list[OnboardStatusParticipantItem] = []
         questionnaire_status: list[OnboardStatusQuestionnaireItem] = []
@@ -5802,17 +5850,38 @@ class UsersService:
                     country=self._coalesce_address_field(user.country, getattr(chosen_participant, "country", None)),
                 )
             )
-            onboarding_status.append(OnboardStatusParticipantItem(user_id=uid, is_participant=is_participant))
-
             if not is_participant:
+                onboarding_status.append(
+                    OnboardStatusParticipantItem(
+                        user_id=uid,
+                        is_participant=False,
+                        engagement_date=None,
+                        blood_collection_cabin=None,
+                        slot_start_time=None,
+                        consultations=None,
+                    )
+                )
                 questionnaire_status.append(
                     OnboardStatusQuestionnaireItem(user_id=uid, status=None, assessment_instance_id=None)
                 )
                 continue
 
-            enrolled_participant, enrolled_engagement = self._pick_primary_enrollment_for_onboard_status(
-                scoped_rows,
-                engagements_by_id,
+            enrolled_participant, enrolled_engagement = primary_enrollment_by_user[uid]
+            ep_id = int(enrolled_participant.engagement_participant_id)
+            blood_fields = blood_booking_to_participant_fields(blood_by_ep.get(ep_id))
+            consultations_map = self._onboard_consultations_want_map(
+                enrolled_engagement,
+                consultations_by_ep.get(ep_id, []),
+            )
+            onboarding_status.append(
+                OnboardStatusParticipantItem(
+                    user_id=uid,
+                    is_participant=True,
+                    engagement_date=blood_fields.get("engagement_date"),
+                    blood_collection_cabin=blood_fields.get("blood_collection_cabin"),
+                    slot_start_time=blood_fields.get("slot_start_time"),
+                    consultations=consultations_map,
+                )
             )
             primary_package_id: int | None = None
             if enrolled_engagement is not None and enrolled_engagement.assessment_package_id is not None:

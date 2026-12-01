@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 
 import pytest
 from sqlalchemy import select, text
@@ -14,7 +14,13 @@ from modules.assessments.models import (
     AssessmentInstance,
     AssessmentPackageCategory,
 )
-from modules.engagements.models import CampUserOnboardingPayloadField, Engagement, EngagementParticipant
+from modules.engagements.models import (
+    CampUserOnboardingPayloadField,
+    Engagement,
+    EngagementParticipant,
+    ParticipantBloodBooking,
+)
+from modules.experts.models import ConsultationBooking
 from modules.questionnaire.models import QuestionnaireCategory, QuestionnaireDefinition, QuestionnaireResponse
 from modules.users.models import User
 from tests.helpers.engagement_types import engagement_type_id
@@ -329,8 +335,88 @@ async def test_onboard_status_not_onboarded_questionnaire_null(async_client, tes
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["onboarding_status"][0]["is_participant"] is False
+    assert data["onboarding_status"][0]["engagement_date"] is None
+    assert data["onboarding_status"][0]["blood_collection_cabin"] is None
+    assert data["onboarding_status"][0]["slot_start_time"] is None
+    assert data["onboarding_status"][0]["consultations"] is None
     assert data["questionnaire_status"][0]["status"] is None
     assert data["questionnaire_status"][0]["assessment_instance_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_onboard_status_participant_blood_schedule(async_client, test_db_session):
+    user = User(user_id=98124, phone="9812400000", status="active", age=30)
+    test_db_session.add(user)
+    await test_db_session.flush()
+    eng, camp_code = await _seed_engagement_bundle(
+        test_db_session, seed=98124, user=user, onboard=True, employee_id="E98124"
+    )
+    participant = (
+        await test_db_session.execute(
+            select(EngagementParticipant).where(
+                EngagementParticipant.engagement_id == eng.engagement_id,
+                EngagementParticipant.user_id == user.user_id,
+            )
+        )
+    ).scalar_one()
+    test_db_session.add(
+        ParticipantBloodBooking(
+            engagement_participant_id=participant.engagement_participant_id,
+            collection_date=date(2026, 2, 10),
+            collection_cabin="CAB-A",
+            collection_time=time(9, 30),
+            relation="primary",
+            status="active",
+        )
+    )
+    await test_db_session.commit()
+
+    response = await async_client.get(
+        _url(camp_code=camp_code or ""),
+        headers=_auth_headers(98124, camp_code=camp_code or ""),
+    )
+    assert response.status_code == 200
+    row = response.json()["data"]["onboarding_status"][0]
+    assert row["is_participant"] is True
+    assert row["engagement_date"] == "2026-02-10"
+    assert row["blood_collection_cabin"] == "CAB-A"
+    assert row["slot_start_time"] == "09:30:00"
+
+
+@pytest.mark.asyncio
+async def test_onboard_status_participant_consultations_want_map(async_client, test_db_session):
+    user = User(user_id=98125, phone="9812500000", status="active", age=30)
+    test_db_session.add(user)
+    await test_db_session.flush()
+    eng, camp_code = await _seed_engagement_bundle(test_db_session, seed=98125, user=user, onboard=True)
+    eng.consultations = {"doctor": True, "nutritionist": True, "physio": False}
+    participant = (
+        await test_db_session.execute(
+            select(EngagementParticipant).where(
+                EngagementParticipant.engagement_id == eng.engagement_id,
+                EngagementParticipant.user_id == user.user_id,
+            )
+        )
+    ).scalar_one()
+    test_db_session.add(
+        ConsultationBooking(
+            consultation_id=9812501,
+            engagement_participant_id=participant.engagement_participant_id,
+            expert_type="doctor",
+            want=True,
+        )
+    )
+    await test_db_session.commit()
+
+    response = await async_client.get(
+        _url(camp_code=camp_code or ""),
+        headers=_auth_headers(98125, camp_code=camp_code or ""),
+    )
+    assert response.status_code == 200
+    row = response.json()["data"]["onboarding_status"][0]
+    assert row["is_participant"] is True
+    assert row["consultations"] == {"doctor": True, "nutritionist": False}
+    assert "physio" not in row["consultations"]
 
 
 @pytest.mark.asyncio

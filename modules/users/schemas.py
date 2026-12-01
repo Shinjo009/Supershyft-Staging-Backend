@@ -870,6 +870,10 @@ class OnboardStatusProfileItem(BaseModel):
 class OnboardStatusParticipantItem(BaseModel):
     user_id: int
     is_participant: bool
+    engagement_date: Optional[str] = None
+    blood_collection_cabin: Optional[str] = None
+    slot_start_time: Optional[str] = None
+    consultations: Optional[dict[str, bool]] = None
 
 
 class OnboardStatusQuestionnaireItem(BaseModel):
