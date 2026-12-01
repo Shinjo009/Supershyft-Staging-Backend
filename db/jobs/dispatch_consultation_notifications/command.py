@@ -1,9 +1,10 @@
 """Dispatch consultation readiness notifications.
 
-Finds participants in scheduled/running engagements whose type is BioAI with
-consultation or blood test with consultation, where the blood test report is
-ready, and dispatches using each engagement's notify_users_for_consultation
-service keys. Intended to run via an external scheduler.
+Finds participants in running engagements whose type is BioAI with consultation
+or blood test with consultation, where the blood test report is ready on the
+blood booking, consultation is offered/unbooked, and (for offline mode)
+consultation slots are enabled. Dispatches via engagement_notifications for
+``reminders.consultation_ready_to_book``. Intended for an external scheduler.
 
 Production example (Linux cron):
 

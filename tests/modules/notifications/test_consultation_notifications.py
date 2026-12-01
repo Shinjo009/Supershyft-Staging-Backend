@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, time
+from datetime import date
 
 import pytest
 from sqlalchemy import text
@@ -14,9 +14,9 @@ from modules.notifications.repository import NotificationsRepository
 from modules.notifications.service import NotificationsService
 from modules.reports.models import IndividualHealthReport
 from modules.users.models import User
-
+from tests.helpers.archived_blood_report import default_archived_blood_report_url
 from tests.modules.notifications.dispatch_mocks import patch_service_direct_deliver
-from tests.modules.notifications.sql_helpers import insert_participant_blood_slot
+from tests.modules.notifications.sql_helpers import engagement_status_code, insert_participant_blood_slot
 
 CONSULT_WHATSAPP_KEY = "consult-whatsapp"
 CONSULT_EMAIL_KEY = "consult-email"
@@ -64,17 +64,6 @@ async def _seed_dependencies(test_db_session) -> None:
             ),
             {"code": code, "display_name": display_name},
         )
-    type_ids = [
-        int(row[0])
-        for row in (
-            await test_db_session.execute(
-                text(
-                    "SELECT id FROM engagement_types "
-                    "WHERE code IN ('bio_ai_with_consultation', 'blood_test_with_consultation', 'consultation')"
-                )
-            )
-        ).all()
-    ]
     await test_db_session.commit()
 
 
@@ -88,6 +77,21 @@ async def _type_id(test_db_session, type_code: str) -> int:
     return int(row[0])
 
 
+async def _insert_slot_detail(
+    test_db_session,
+    *,
+    slot_detail_id: int,
+    slot_detail: dict,
+) -> None:
+    await test_db_session.execute(
+        text(
+            "INSERT INTO engagement_slot_info (slot_detail_id, slot_detail) "
+            "VALUES (:sid, CAST(:detail AS jsonb))"
+        ),
+        {"sid": slot_detail_id, "detail": json.dumps(slot_detail)},
+    )
+
+
 async def _insert_engagement(
     test_db_session,
     *,
@@ -98,6 +102,9 @@ async def _insert_engagement(
     blood_collection_type: str = "home_collection",
     consultations: dict | None = None,
     service_keys: str | None = DEFAULT_CONSULT_KEYS,
+    consultation_mode: str | None = None,
+    organization_id: int | None = None,
+    slot_detail_id: int | None = None,
 ) -> None:
     type_id = await _type_id(test_db_session, engagement_type)
     await test_db_session.execute(
@@ -105,18 +112,22 @@ async def _insert_engagement(
             "INSERT INTO engagements "
             "(engagement_id, engagement_name, engagement_code, engagement_type, assessment_package_id, "
             "diagnostic_package_id, city, slot_duration, start_date, end_date, status, "
-            "organization_id, blood_collection_type, consultations) "
+            "organization_id, blood_collection_type, consultations, consultation_mode, slot_detail_id) "
             "VALUES (:eid, :name, :code, :type_id, 1, 1, 'BLR', 20, "
-            "'2026-06-01', '2026-06-30', :status, NULL, :collection_type, CAST(:consultations AS jsonb))"
+            "'2026-06-01', '2026-06-30', :status, :org_id, :collection_type, "
+            "CAST(:consultations AS jsonb), CAST(:consultation_mode AS consultation_mode_enum), :slot_detail_id)"
         ),
         {
             "eid": engagement_id,
             "name": f"Camp {engagement_id}",
             "code": engagement_code,
             "type_id": type_id,
-            "status": status,
+            "status": engagement_status_code(status),
+            "org_id": organization_id,
             "collection_type": blood_collection_type,
             "consultations": json.dumps(consultations) if consultations is not None else None,
+            "consultation_mode": consultation_mode,
+            "slot_detail_id": slot_detail_id,
         },
     )
     if service_keys:
@@ -130,24 +141,67 @@ async def _insert_engagement(
         )
 
 
+async def _mark_blood_ready(
+    test_db_session,
+    *,
+    participant_id: int,
+    ready: bool = True,
+) -> None:
+    if ready:
+        await test_db_session.execute(
+            text(
+                "UPDATE participant_blood_bookings "
+                "SET blood_report_raw = CAST(:raw AS jsonb), "
+                "    diagnostic_report_url = :url "
+                "WHERE engagement_participant_id = :pid"
+            ),
+            {
+                "pid": participant_id,
+                "raw": json.dumps({"hemoglobin": 14}),
+                "url": default_archived_blood_report_url(),
+            },
+        )
+        return
+    await test_db_session.execute(
+        text(
+            "UPDATE participant_blood_bookings "
+            "SET blood_report_raw = NULL, diagnostic_report_url = NULL "
+            "WHERE engagement_participant_id = :pid"
+        ),
+        {"pid": participant_id},
+    )
+
+
 async def _insert_participant(
     test_db_session,
     *,
     engagement_id: int,
     user_id: int,
     engagement_date: str = "2026-06-02",
+    blood_ready: bool = False,
+    paid: bool = True,
 ) -> int:
     test_db_session.add(
         User(user_id=user_id, age=30, phone=f"{user_id}000000000", status="active")
     )
     await test_db_session.flush()
-    return await insert_participant_blood_slot(
+    participant_id = await insert_participant_blood_slot(
         test_db_session,
         engagement_id=engagement_id,
         user_id=user_id,
         collection_date=engagement_date,
         slot_start_time="08:30:00",
     )
+    await test_db_session.execute(
+        text(
+            "UPDATE engagement_participants SET paid = :paid "
+            "WHERE engagement_participant_id = :pid"
+        ),
+        {"paid": paid, "pid": participant_id},
+    )
+    if blood_ready:
+        await _mark_blood_ready(test_db_session, participant_id=participant_id, ready=True)
+    return participant_id
 
 
 async def _insert_consultation_booking(
@@ -207,28 +261,6 @@ async def _insert_bioai_ihr(
     )
 
 
-async def _insert_blood_ihr(
-    test_db_session,
-    *,
-    report_id: int,
-    user_id: int,
-    engagement_id: int,
-    ready: bool = True,
-) -> None:
-    test_db_session.add(
-        IndividualHealthReport(
-            report_id=report_id,
-            user_id=user_id,
-            engagement_id=engagement_id,
-            blood_report_raw={"hemoglobin": 14} if ready else None,
-            diagnostic_report_url=(
-                "https://supershyft.com/reports/AbCdEfGhIjKlMnOp.pdf" if ready else None
-            ),
-        )
-    )
-
-
-
 def _services():
     return NotificationsService(NotificationsRepository()), EngagementsRepository()
 
@@ -244,10 +276,7 @@ async def test_consultation_notifications_blood_ready_with_no_bookings(test_db_s
         engagement_type="bio_ai_with_consultation",
         consultations={"doctor": True, "nutritionist": True},
     )
-    await _insert_participant(test_db_session, engagement_id=9701, user_id=97011)
-    await _insert_blood_ihr(
-        test_db_session, report_id=9701, user_id=97011, engagement_id=9701, ready=True
-    )
+    await _insert_participant(test_db_session, engagement_id=9701, user_id=97011, blood_ready=True)
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -259,6 +288,7 @@ async def test_consultation_notifications_blood_ready_with_no_bookings(test_db_s
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9701,
     )
     await test_db_session.commit()
 
@@ -281,9 +311,8 @@ async def test_consultation_notifications_engagement_id_filter(test_db_session, 
             engagement_type="bio_ai_with_consultation",
             consultations={"doctor": True},
         )
-        await _insert_participant(test_db_session, engagement_id=engagement_id, user_id=user_id)
-        await _insert_blood_ihr(
-            test_db_session, report_id=engagement_id, user_id=user_id, engagement_id=engagement_id, ready=True
+        await _insert_participant(
+            test_db_session, engagement_id=engagement_id, user_id=user_id, blood_ready=True
         )
     await test_db_session.commit()
 
@@ -313,14 +342,74 @@ async def test_consultation_notifications_blood_ready_for_camp_collection(test_d
         test_db_session,
         engagement_id=9702,
         engagement_code="ENG9702",
-        status="scheduled",
+        status="running",
         engagement_type="blood_test_with_consultation",
         blood_collection_type="camp_collection",
         consultations={"doctor": True},
     )
-    await _insert_participant(test_db_session, engagement_id=9702, user_id=97021)
-    await _insert_blood_ihr(
-        test_db_session, report_id=9702, user_id=97021, engagement_id=9702, ready=True
+    await _insert_participant(test_db_session, engagement_id=9702, user_id=97021, blood_ready=True)
+    await test_db_session.commit()
+
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    notifications_service, engagements_repository = _services()
+    result = await dispatch_consultation_notifications(
+        test_db_session,
+        notifications_service=notifications_service,
+        engagements_repository=engagements_repository,
+        dry_run=False,
+        engagement_id=9702,
+    )
+    await test_db_session.commit()
+
+    assert result["matched"] == 1
+    assert result["sent"] == 1
+    assert len(deliver_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_consultation_notifications_skips_scheduled_engagement(test_db_session, monkeypatch):
+    await _seed_dependencies(test_db_session)
+    await _insert_engagement(
+        test_db_session,
+        engagement_id=9730,
+        engagement_code="ENG9730",
+        status="scheduled",
+        consultations={"doctor": True},
+    )
+    await _insert_participant(test_db_session, engagement_id=9730, user_id=97301, blood_ready=True)
+    await test_db_session.commit()
+
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    notifications_service, engagements_repository = _services()
+    result = await dispatch_consultation_notifications(
+        test_db_session,
+        notifications_service=notifications_service,
+        engagements_repository=engagements_repository,
+        dry_run=False,
+        engagement_id=9730,
+    )
+    await test_db_session.commit()
+
+    assert result["matched"] == 0
+    assert len(deliver_calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_consultation_notifications_sends_when_unpaid(test_db_session, monkeypatch):
+    await _seed_dependencies(test_db_session)
+    await _insert_engagement(
+        test_db_session,
+        engagement_id=9731,
+        engagement_code="ENG9731",
+        status="running",
+        consultations={"doctor": True},
+    )
+    await _insert_participant(
+        test_db_session, engagement_id=9731, user_id=97311, blood_ready=True, paid=False
     )
     await test_db_session.commit()
 
@@ -333,6 +422,120 @@ async def test_consultation_notifications_blood_ready_for_camp_collection(test_d
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9731,
+    )
+    await test_db_session.commit()
+
+    assert result["matched"] == 1
+    assert result["sent"] == 1
+    assert len(deliver_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_consultation_notifications_online_does_not_require_slot_detail(
+    test_db_session, monkeypatch
+):
+    await _seed_dependencies(test_db_session)
+    await _insert_engagement(
+        test_db_session,
+        engagement_id=9732,
+        engagement_code="ENG9732",
+        status="running",
+        consultation_mode="online",
+        consultations={"doctor": True},
+    )
+    await _insert_participant(test_db_session, engagement_id=9732, user_id=97321, blood_ready=True)
+    await test_db_session.commit()
+
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    notifications_service, engagements_repository = _services()
+    result = await dispatch_consultation_notifications(
+        test_db_session,
+        notifications_service=notifications_service,
+        engagements_repository=engagements_repository,
+        dry_run=False,
+        engagement_id=9732,
+    )
+    await test_db_session.commit()
+
+    assert result["matched"] == 1
+    assert result["sent"] == 1
+    assert len(deliver_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_consultation_notifications_offline_requires_consultation_enabled(
+    test_db_session, monkeypatch
+):
+    await _seed_dependencies(test_db_session)
+    await _insert_slot_detail(
+        test_db_session,
+        slot_detail_id=9733,
+        slot_detail={"consultation": {"is_enable": False}},
+    )
+    await _insert_engagement(
+        test_db_session,
+        engagement_id=9733,
+        engagement_code="ENG9733",
+        status="running",
+        consultation_mode="offline",
+        slot_detail_id=9733,
+        consultations={"doctor": True},
+    )
+    await _insert_participant(test_db_session, engagement_id=9733, user_id=97331, blood_ready=True)
+    await test_db_session.commit()
+
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    notifications_service, engagements_repository = _services()
+    result = await dispatch_consultation_notifications(
+        test_db_session,
+        notifications_service=notifications_service,
+        engagements_repository=engagements_repository,
+        dry_run=False,
+        engagement_id=9733,
+    )
+    await test_db_session.commit()
+
+    assert result["matched"] == 0
+    assert len(deliver_calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_consultation_notifications_offline_sends_when_consultation_enabled(
+    test_db_session, monkeypatch
+):
+    await _seed_dependencies(test_db_session)
+    await _insert_slot_detail(
+        test_db_session,
+        slot_detail_id=9734,
+        slot_detail={"consultation": {"is_enable": True}},
+    )
+    await _insert_engagement(
+        test_db_session,
+        engagement_id=9734,
+        engagement_code="ENG9734",
+        status="running",
+        consultation_mode="offline",
+        slot_detail_id=9734,
+        consultations={"doctor": True},
+    )
+    await _insert_participant(test_db_session, engagement_id=9734, user_id=97341, blood_ready=True)
+    await test_db_session.commit()
+
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    notifications_service, engagements_repository = _services()
+    result = await dispatch_consultation_notifications(
+        test_db_session,
+        notifications_service=notifications_service,
+        engagements_repository=engagements_repository,
+        dry_run=False,
+        engagement_id=9734,
     )
     await test_db_session.commit()
 
@@ -351,7 +554,9 @@ async def test_consultation_notifications_skips_when_all_offered_types_are_booke
         status="running",
         consultations={"doctor": True, "nutritionist": True},
     )
-    participant_id = await _insert_participant(test_db_session, engagement_id=9703, user_id=97031)
+    participant_id = await _insert_participant(
+        test_db_session, engagement_id=9703, user_id=97031, blood_ready=True
+    )
     await _insert_consultation_booking(
         test_db_session,
         consultation_id=97031,
@@ -372,9 +577,6 @@ async def test_consultation_notifications_skips_when_all_offered_types_are_booke
         consultation_slot="11:00:00",
         consultation_cabin="cabin-b",
     )
-    await _insert_blood_ihr(
-        test_db_session, report_id=9703, user_id=97031, engagement_id=9703, ready=True
-    )
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -386,6 +588,7 @@ async def test_consultation_notifications_skips_when_all_offered_types_are_booke
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9703,
     )
     await test_db_session.commit()
 
@@ -405,7 +608,9 @@ async def test_consultation_notifications_sends_when_want_true_but_slot_cabin_da
         status="running",
         consultations={"doctor": True, "nutritionist": True},
     )
-    participant_id = await _insert_participant(test_db_session, engagement_id=9710, user_id=97101)
+    participant_id = await _insert_participant(
+        test_db_session, engagement_id=9710, user_id=97101, blood_ready=True
+    )
     await _insert_consultation_booking(
         test_db_session,
         consultation_id=97101,
@@ -420,9 +625,6 @@ async def test_consultation_notifications_sends_when_want_true_but_slot_cabin_da
         expert_type="nutritionist",
         want=True,
     )
-    await _insert_blood_ihr(
-        test_db_session, report_id=9710, user_id=97101, engagement_id=9710, ready=True
-    )
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -434,6 +636,7 @@ async def test_consultation_notifications_sends_when_want_true_but_slot_cabin_da
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9710,
     )
     await test_db_session.commit()
 
@@ -456,7 +659,9 @@ async def test_consultation_notifications_sends_when_one_offered_type_is_still_u
         status="running",
         consultations={"doctor": True, "nutritionist": True},
     )
-    participant_id = await _insert_participant(test_db_session, engagement_id=9711, user_id=97111)
+    participant_id = await _insert_participant(
+        test_db_session, engagement_id=9711, user_id=97111, blood_ready=True
+    )
     await _insert_consultation_booking(
         test_db_session,
         consultation_id=97111,
@@ -474,9 +679,6 @@ async def test_consultation_notifications_sends_when_one_offered_type_is_still_u
         expert_type="nutritionist",
         want=True,
     )
-    await _insert_blood_ihr(
-        test_db_session, report_id=9711, user_id=97111, engagement_id=9711, ready=True
-    )
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -488,6 +690,7 @@ async def test_consultation_notifications_sends_when_one_offered_type_is_still_u
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9711,
     )
     await test_db_session.commit()
 
@@ -506,7 +709,9 @@ async def test_consultation_notifications_sends_when_any_offered_type_has_want_f
         status="running",
         consultations={"doctor": True, "nutritionist": True},
     )
-    participant_id = await _insert_participant(test_db_session, engagement_id=9704, user_id=97041)
+    participant_id = await _insert_participant(
+        test_db_session, engagement_id=9704, user_id=97041, blood_ready=True
+    )
     await _insert_consultation_booking(
         test_db_session,
         consultation_id=97041,
@@ -521,9 +726,6 @@ async def test_consultation_notifications_sends_when_any_offered_type_has_want_f
         expert_type="nutritionist",
         want=False,
     )
-    await _insert_blood_ihr(
-        test_db_session, report_id=9704, user_id=97041, engagement_id=9704, ready=True
-    )
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -535,6 +737,7 @@ async def test_consultation_notifications_sends_when_any_offered_type_has_want_f
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9704,
     )
     await test_db_session.commit()
 
@@ -553,7 +756,9 @@ async def test_consultation_notifications_ignores_non_offered_false_booking(test
         status="running",
         consultations={"doctor": True},
     )
-    participant_id = await _insert_participant(test_db_session, engagement_id=9705, user_id=97051)
+    participant_id = await _insert_participant(
+        test_db_session, engagement_id=9705, user_id=97051, blood_ready=True
+    )
     await _insert_consultation_booking(
         test_db_session,
         consultation_id=97051,
@@ -571,9 +776,6 @@ async def test_consultation_notifications_ignores_non_offered_false_booking(test
         expert_type="nutritionist",
         want=False,
     )
-    await _insert_blood_ihr(
-        test_db_session, report_id=9705, user_id=97051, engagement_id=9705, ready=True
-    )
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -585,6 +787,7 @@ async def test_consultation_notifications_ignores_non_offered_false_booking(test
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9705,
     )
     await test_db_session.commit()
 
@@ -602,10 +805,7 @@ async def test_consultation_notifications_skips_when_report_not_ready(test_db_se
         status="running",
         consultations={"doctor": True},
     )
-    await _insert_participant(test_db_session, engagement_id=9706, user_id=97061)
-    await _insert_blood_ihr(
-        test_db_session, report_id=9706, user_id=97061, engagement_id=9706, ready=False
-    )
+    await _insert_participant(test_db_session, engagement_id=9706, user_id=97061, blood_ready=False)
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -617,6 +817,7 @@ async def test_consultation_notifications_skips_when_report_not_ready(test_db_se
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9706,
     )
     await test_db_session.commit()
 
@@ -634,10 +835,7 @@ async def test_consultation_notifications_dry_run_does_not_dispatch(test_db_sess
         status="running",
         consultations={"doctor": True},
     )
-    await _insert_participant(test_db_session, engagement_id=9707, user_id=97071)
-    await _insert_blood_ihr(
-        test_db_session, report_id=9707, user_id=97071, engagement_id=9707, ready=True
-    )
+    await _insert_participant(test_db_session, engagement_id=9707, user_id=97071, blood_ready=True)
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -649,6 +847,7 @@ async def test_consultation_notifications_dry_run_does_not_dispatch(test_db_sess
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=True,
+        engagement_id=9707,
     )
     await test_db_session.commit()
 
@@ -669,10 +868,7 @@ async def test_consultation_notifications_skips_already_sent(test_db_session, mo
         consultations={"doctor": True},
         service_keys=CONSULT_WHATSAPP_KEY,
     )
-    await _insert_participant(test_db_session, engagement_id=9708, user_id=97081)
-    await _insert_blood_ihr(
-        test_db_session, report_id=9708, user_id=97081, engagement_id=9708, ready=True
-    )
+    await _insert_participant(test_db_session, engagement_id=9708, user_id=97081, blood_ready=True)
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -684,6 +880,7 @@ async def test_consultation_notifications_skips_already_sent(test_db_session, mo
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9708,
     )
     await test_db_session.commit()
     assert first["sent"] == 1
@@ -700,6 +897,7 @@ async def test_consultation_notifications_skips_already_sent(test_db_session, mo
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9708,
     )
     await test_db_session.commit()
 
@@ -720,10 +918,7 @@ async def test_consultation_notifications_skips_wrong_engagement_type(test_db_se
         engagement_type="bio_ai",
         consultations={"doctor": True},
     )
-    await _insert_participant(test_db_session, engagement_id=9709, user_id=97091)
-    await _insert_blood_ihr(
-        test_db_session, report_id=9709, user_id=97091, engagement_id=9709, ready=True
-    )
+    await _insert_participant(test_db_session, engagement_id=9709, user_id=97091, blood_ready=True)
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -735,6 +930,7 @@ async def test_consultation_notifications_skips_wrong_engagement_type(test_db_se
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9709,
     )
     await test_db_session.commit()
 
@@ -755,10 +951,7 @@ async def test_consultation_notifications_sends_when_blood_ready_but_bioai_not_r
         engagement_type="bio_ai_with_consultation",
         consultations={"doctor": True},
     )
-    await _insert_participant(test_db_session, engagement_id=9712, user_id=97121)
-    await _insert_blood_ihr(
-        test_db_session, report_id=9712, user_id=97121, engagement_id=9712, ready=True
-    )
+    await _insert_participant(test_db_session, engagement_id=9712, user_id=97121, blood_ready=True)
     await test_db_session.commit()
 
     deliver_calls: list[dict] = []
@@ -770,6 +963,7 @@ async def test_consultation_notifications_sends_when_blood_ready_but_bioai_not_r
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9712,
     )
     await test_db_session.commit()
 
@@ -791,7 +985,7 @@ async def test_consultation_notifications_skips_when_bioai_ready_but_blood_not_r
         engagement_type="bio_ai_with_consultation",
         consultations={"doctor": True},
     )
-    await _insert_participant(test_db_session, engagement_id=9713, user_id=97131)
+    await _insert_participant(test_db_session, engagement_id=9713, user_id=97131, blood_ready=False)
     await _insert_bioai_ihr(
         test_db_session, report_id=9713, user_id=97131, engagement_id=9713, ready=True
     )
@@ -806,6 +1000,7 @@ async def test_consultation_notifications_skips_when_bioai_ready_but_blood_not_r
         notifications_service=notifications_service,
         engagements_repository=engagements_repository,
         dry_run=False,
+        engagement_id=9713,
     )
     await test_db_session.commit()
 

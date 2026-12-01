@@ -29,7 +29,11 @@ async def dispatch_consultation_notifications(
     dry_run: bool = False,
     engagement_id: int | None = None,
 ) -> dict[str, int | str | bool | list[dict[str, Any]]]:
-    """Notify participants whose blood test report is ready for consultation booking."""
+    """Notify participants ready to book consultation (running engagements only).
+
+    Eligibility (blood ready on PBB; no paid/IHR/BioAI gates; offline needs
+    enabled consultation slots) is enforced by the engagements repository query.
+    """
     participants = await engagements_repository.list_participants_for_consultation_notification(
         db,
         engagement_id=engagement_id,

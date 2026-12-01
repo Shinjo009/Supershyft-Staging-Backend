@@ -1941,12 +1941,13 @@ class EngagementsRepository:
     ) -> list[tuple[int, int, list[NotificationServiceConfigItem]]]:
         """Return (user_id, engagement_id, service_configs) for eligible participants.
 
-        Eligible when engagement is scheduled/running, has consultation_ready
-        notification configured, the blood test report is ready on any
-        individual_health_report row for that participant, and at least one
-        offered consultation type is still unscheduled: no booking row, want=false,
-        or want=true with consultation_date, consultation_slot, and
-        consultation_cabin all empty.
+        Engagement gates first (running only, BioAI/blood+consultation type,
+        ready-to-book notification configured, consultations offered, online or
+        offline-with-enabled consultation slots). Then participant gates: blood
+        report ready on an active non-resample participant_blood_bookings row
+        (raw + archived PDF URL; BioAI/IHR not required), and at least one
+        offered consultation type still unscheduled. Paid status is ignored.
+        Dedup of already-sent notifications happens in the dispatcher.
         """
         from core.config import settings
 
@@ -1955,22 +1956,50 @@ class EngagementsRepository:
             f"^{re.escape(blood_base)}/[A-Za-z0-9]{{16}}\\.pdf$" if blood_base else r"a^"
         )
         sql = """
+            WITH eligible_engagements AS (
+                SELECT
+                    e.engagement_id,
+                    e.consultations,
+                    en.notification_services
+                FROM engagements e
+                JOIN engagement_types et ON et.id = e.engagement_type
+                JOIN engagement_notifications en
+                  ON en.engagement_id = e.engagement_id
+                 AND en.event_code = 'reminders.consultation_ready_to_book'
+                LEFT JOIN engagement_slot_info esi
+                  ON esi.slot_detail_id = e.slot_detail_id
+                WHERE e.status = CAST(:status_running AS smallint)
+                  AND et.code IN ('bio_ai_with_consultation', 'blood_test_with_consultation')
+                  AND e.consultations IS NOT NULL
+                  AND jsonb_typeof(e.consultations::jsonb) = 'object'
+                  AND (
+                        COALESCE(
+                            e.consultation_mode::text,
+                            CASE WHEN e.organization_id IS NULL THEN 'online' ELSE 'offline' END
+                        ) = 'online'
+                     OR (
+                            COALESCE(
+                                e.consultation_mode::text,
+                                CASE WHEN e.organization_id IS NULL THEN 'online' ELSE 'offline' END
+                            ) = 'offline'
+                        AND COALESCE(
+                                (esi.slot_detail::jsonb)->'consultation'->>'is_enable',
+                                'true'
+                            ) <> 'false'
+                        )
+                  )
+        """
+        if engagement_id is not None:
+            sql += "\n                  AND e.engagement_id = :engagement_id"
+        sql += """
+            )
             SELECT DISTINCT
                 ep.user_id,
                 ep.engagement_id,
-                en.notification_services
+                ee.notification_services
             FROM engagement_participants ep
-            JOIN engagements e ON e.engagement_id = ep.engagement_id
-            JOIN engagement_notifications en ON en.engagement_id = e.engagement_id
-            JOIN engagement_types et ON et.id = e.engagement_type
-            JOIN individual_health_report ihr
-              ON ihr.user_id = ep.user_id
-             AND ihr.engagement_id = ep.engagement_id
-            WHERE e.status IN (CAST(:status_scheduled AS smallint), CAST(:status_running AS smallint))
-              AND ep.paid IS TRUE
-              AND en.event_code = 'reminders.consultation_ready_to_book'
-              AND et.code IN ('bio_ai_with_consultation', 'blood_test_with_consultation')
-              AND EXISTS (
+            JOIN eligible_engagements ee ON ee.engagement_id = ep.engagement_id
+            WHERE EXISTS (
                     SELECT 1
                     FROM participant_blood_bookings pbb
                     WHERE pbb.engagement_participant_id = ep.engagement_participant_id
@@ -1980,11 +2009,9 @@ class EngagementsRepository:
                       AND pbb.diagnostic_report_url IS NOT NULL
                       AND pbb.diagnostic_report_url ~ :blood_url_pattern
                   )
-              AND e.consultations IS NOT NULL
-              AND jsonb_typeof(e.consultations::jsonb) = 'object'
               AND EXISTS (
                     SELECT 1
-                    FROM jsonb_each(e.consultations::jsonb) AS kv(key, value)
+                    FROM jsonb_each(ee.consultations::jsonb) AS kv(key, value)
                     WHERE (
                             (jsonb_typeof(kv.value) = 'boolean' AND kv.value = 'true'::jsonb)
                          OR (
@@ -2005,16 +2032,13 @@ class EngagementsRepository:
                               )
                       )
               )
+            ORDER BY ep.engagement_id ASC, ep.user_id ASC
         """
-        if engagement_id is not None:
-            sql += "\n              AND e.engagement_id = :engagement_id"
-        sql += "\n            ORDER BY ep.engagement_id ASC, ep.user_id ASC"
         query = text(sql)
         result = await db.execute(
             query,
             {
                 "blood_url_pattern": blood_url_pattern,
-                "status_scheduled": STATUS_ENGAGEMENT["scheduled"],
                 "status_running": STATUS_ENGAGEMENT["running"],
                 **(
                     {"engagement_id": int(engagement_id)}
@@ -2023,13 +2047,21 @@ class EngagementsRepository:
                 ),
             },
         )
+        # One row per notification channel slot; merge services per participant.
+        merged: dict[tuple[int, int], list[NotificationServiceConfigItem]] = {}
+        for row in result.all():
+            key = (int(row.user_id), int(row.engagement_id))
+            configs = normalize_notification_services(row.notification_services)
+            existing = merged.get(key)
+            if existing is None:
+                merged[key] = list(configs)
+                continue
+            merged[key] = merge_notification_service_configs(existing, configs)
         return [
-            (
-                int(row.user_id),
-                int(row.engagement_id),
-                normalize_notification_services(row.notification_services),
+            (user_id, eng_id, configs)
+            for (user_id, eng_id), configs in sorted(
+                merged.items(), key=lambda item: (item[0][1], item[0][0])
             )
-            for row in result.all()
         ]
 
     async def list_participants_for_consultation_remainder(
