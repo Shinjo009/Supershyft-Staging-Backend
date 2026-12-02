@@ -54,6 +54,11 @@ class EmployeeContext:
         default_factory=lambda: MappingProxyType({})
     )
     capability: RouteCapability | None = None
+    # Optional self-profile fields (avoids a third Employee row load on /auth/me).
+    name: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    status: str | None = None
 
 
 _ALLOWED_EMPLOYEE_STATUS = {"active", "inactive", "archived"}
@@ -157,8 +162,11 @@ class EmployeeService:
         employee_id: int,
         *,
         capability: RouteCapability | None = None,
+        employee_row: Employee | None = None,
     ) -> EmployeeContext:
-        employee = await self._repository.get_by_id(db, employee_id)
+        employee = employee_row
+        if employee is None or int(employee.employee_id) != int(employee_id):
+            employee = await self._repository.get_by_id(db, employee_id)
         if employee is None:
             raise AppError(
                 status_code=403,
@@ -201,6 +209,10 @@ class EmployeeService:
                 }
             ),
             capability=capability,
+            name=employee.name,
+            phone=employee.phone,
+            email=employee.email,
+            status=employee.status,
         )
 
     def _ensure_target_allowed(

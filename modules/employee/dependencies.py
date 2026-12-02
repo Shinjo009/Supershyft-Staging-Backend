@@ -57,6 +57,7 @@ async def get_current_employee(
         db,
         employee_row.employee_id,
         capability=getattr(request.state, "rbac_capability", None),
+        employee_row=employee_row,
     )
 
 
@@ -74,6 +75,7 @@ async def get_optional_employee(
             db,
             employee_row.employee_id,
             capability=getattr(request.state, "rbac_capability", None),
+            employee_row=employee_row,
         )
     except AppError:
         return None
@@ -98,6 +100,7 @@ async def get_current_employee_bearer_or_query(
         db,
         employee_row.employee_id,
         capability=getattr(request.state, "rbac_capability", None),
+        employee_row=employee_row,
     )
 
 
@@ -117,6 +120,7 @@ async def get_optional_employee_if_authenticated(
             db,
             employee_row.employee_id,
             capability=getattr(request.state, "rbac_capability", None),
+            employee_row=employee_row,
         )
     except AppError:
         return None

@@ -175,18 +175,41 @@ async def employee_auth_me(
     employee_service: EmployeeService = Depends(get_employee_service),
     checklists_service: ChecklistsService = Depends(get_checklists_service),
 ):
-    row = await employee_service.get_employee_row_for_self(db, employee_id=employee.employee_id)
+    # Prefer profile fields already loaded into EmployeeContext (avoids a third DB get).
+    if (
+        employee.name is not None
+        and employee.phone is not None
+        and employee.status is not None
+    ):
+        name, phone, email, role, status = (
+            employee.name,
+            employee.phone,
+            employee.email,
+            employee.role,
+            employee.status,
+        )
+    else:
+        row = await employee_service.get_employee_row_for_self(
+            db, employee_id=employee.employee_id
+        )
+        name, phone, email, role, status = (
+            row.name,
+            row.phone,
+            row.email,
+            row.role,
+            row.status,
+        )
     pending_task_count = await checklists_service.count_pending_tasks_for_employee(
         db,
         employee_id=employee.employee_id,
     )
     body: dict = {
-        "employee_id": row.employee_id,
-        "name": row.name,
-        "phone": row.phone,
-        "email": row.email,
-        "role": row.role,
-        "status": row.status,
+        "employee_id": employee.employee_id,
+        "name": name,
+        "phone": phone,
+        "email": email,
+        "role": role,
+        "status": status,
         "pending_task_count": pending_task_count,
     }
     permissions = _employee_permissions_payload(employee)

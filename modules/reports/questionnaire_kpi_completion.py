@@ -450,79 +450,35 @@ async def questionnaire_kpi_done_users_by_org(
   Ranged periods use the latest required MetSights category ``completed_at``.
   All-time includes KPI-filled users even when that timestamp is missing.
   One row per user (latest completion wins).
+
+  Period filter is applied in SQL (see kpi_heavy_counts_sql).
     """
-    enroll_rows = (
-        await db.execute(
-            select(
-                EngagementParticipant.user_id,
-                Engagement.engagement_id,
-                Engagement.organization_id,
-            )
-            .select_from(EngagementParticipant)
-            .join(Engagement, Engagement.engagement_id == EngagementParticipant.engagement_id)
-        )
-    ).all()
-    if not enroll_rows:
-        return {}
+    from modules.reports.kpi_heavy_counts_sql import sql_questionnaire_done_users_by_org
 
-    participants_by_eng: dict[int, set[int]] = {}
-    org_by_user_engagement: dict[tuple[int, int], int | None] = {}
-    for row in enroll_rows:
-        uid = int(row.user_id)
-        eid = int(row.engagement_id)
-        participants_by_eng.setdefault(eid, set()).add(uid)
-        org_by_user_engagement[(uid, eid)] = (
-            int(row.organization_id) if row.organization_id is not None else None
-        )
-
-    engagement_ids = list(participants_by_eng.keys())
-    data = await load_kpi_questionnaire_data(
+    return await sql_questionnaire_done_users_by_org(
         db,
-        engagement_ids=engagement_ids,
-        user_ids=None,
+        completed_from=completed_from,
+        completed_to=completed_to,
+        all_time=all_time,
     )
-    if data is None or not data.instance_rows:
-        return {}
 
-    candidates: list[tuple[int, datetime | None, int | None]] = []
-    for eid, scoped_users in participants_by_eng.items():
-        rollup = rollup_questionnaire_kpi_for_engagement(
-            scoped_users=scoped_users,
-            instance_rows=data.instances_by_eng.get(eid, []),
-            data=data,
-        )
-        filled_ids = rollup.get("filled_user_ids") or set()
-        completion_map = rollup.get("filled_completion_at_by_user") or {}
-        for uid in filled_ids:
-            completed_at = completion_map.get(uid)
-            if not _completion_in_period(
-                completed_at,
-                completed_from=completed_from,
-                completed_to=completed_to,
-                all_time=all_time,
-            ):
-                continue
-            org_id = org_by_user_engagement.get((uid, eid))
-            candidates.append((uid, completed_at, org_id))
 
-    best: dict[int, tuple[datetime | None, int | None]] = {}
-    for uid, completed_at, org_id in candidates:
-        prev = best.get(uid)
-        if prev is None:
-            best[uid] = (completed_at, org_id)
-            continue
-        prev_ca, _prev_org = prev
-        if completed_at is not None and (prev_ca is None or completed_at > prev_ca):
-            best[uid] = (completed_at, org_id)
-        elif (
-            completed_at is not None
-            and prev_ca is not None
-            and completed_at == prev_ca
-            and org_id is not None
-        ):
-            best[uid] = (completed_at, org_id)
+async def questionnaire_kpi_done_counts(
+    db: AsyncSession,
+    *,
+    completed_from: datetime | None,
+    completed_to: datetime | None,
+    all_time: bool,
+) -> dict[str, int]:
+    """Pure COUNT for KPI-done users (total/b2b/b2c); period applied in SQL."""
+    from modules.reports.kpi_heavy_counts_sql import sql_questionnaire_done_counts
 
-    return {uid: org_id for uid, (_ca, org_id) in best.items()}
+    return await sql_questionnaire_done_counts(
+        db,
+        completed_from=completed_from,
+        completed_to=completed_to,
+        all_time=all_time,
+    )
 
 
 def _stamp_in_period(
@@ -582,79 +538,36 @@ async def questionnaire_kpi_pending_users_by_org(
     assigned_to: datetime | None,
     all_time: bool,
 ) -> dict[int, int | None]:
-    """Enrolled users who have not met camp-report KPI questionnaire completion."""
-    enroll_rows = (
-        await db.execute(
-            select(
-                EngagementParticipant.user_id,
-                Engagement.engagement_id,
-                Engagement.organization_id,
-            )
-            .select_from(EngagementParticipant)
-            .join(Engagement, Engagement.engagement_id == EngagementParticipant.engagement_id)
-        )
-    ).all()
-    if not enroll_rows:
-        return {}
+    """Enrolled users who have not met camp-report KPI questionnaire completion.
 
-    participants_by_eng: dict[int, set[int]] = {}
-    org_by_user_engagement: dict[tuple[int, int], int | None] = {}
-    for row in enroll_rows:
-        uid = int(row.user_id)
-        eid = int(row.engagement_id)
-        participants_by_eng.setdefault(eid, set()).add(uid)
-        org_by_user_engagement[(uid, eid)] = (
-            int(row.organization_id) if row.organization_id is not None else None
-        )
+    Period stamp is MetSights ``assigned_at``; filter applied in SQL.
+    """
+    from modules.reports.kpi_heavy_counts_sql import sql_questionnaire_pending_users_by_org
 
-    engagement_ids = list(participants_by_eng.keys())
-    data = await load_kpi_questionnaire_data(
+    return await sql_questionnaire_pending_users_by_org(
         db,
-        engagement_ids=engagement_ids,
-        user_ids=None,
-    )
-    rollups = (
-        _rollups_by_engagement(participants_by_eng=participants_by_eng, data=data)
-        if data is not None
-        else {}
+        assigned_from=assigned_from,
+        assigned_to=assigned_to,
+        all_time=all_time,
     )
 
-    candidates: list[tuple[int, datetime | None, int | None]] = []
-    for row in enroll_rows:
-        uid = int(row.user_id)
-        eid = int(row.engagement_id)
-        org_id = org_by_user_engagement.get((uid, eid))
-        assigned_at = (
-            _assigned_at_for_user_engagement(data, user_id=uid, engagement_id=eid)
-            if data is not None
-            else None
-        )
-        if not _stamp_in_period(
-            assigned_at,
-            stamp_from=assigned_from,
-            stamp_to=assigned_to,
-            all_time=all_time,
-        ):
-            continue
-        rollup = rollups.get(eid) or {}
-        filled_ids = rollup.get("filled_user_ids") or set()
-        if uid in filled_ids:
-            continue
-        candidates.append((uid, assigned_at, org_id))
 
-    best: dict[int, tuple[datetime | None, int | None]] = {}
-    for uid, assigned_at, org_id in candidates:
-        prev = best.get(uid)
-        if prev is None:
-            best[uid] = (assigned_at, org_id)
-            continue
-        prev_aa, _prev_org = prev
-        if assigned_at is not None and (prev_aa is None or assigned_at > prev_aa):
-            best[uid] = (assigned_at, org_id)
-        elif assigned_at is not None and prev_aa is not None and assigned_at == prev_aa:
-            best[uid] = (assigned_at, org_id)
+async def questionnaire_kpi_pending_counts(
+    db: AsyncSession,
+    *,
+    assigned_from: datetime | None,
+    assigned_to: datetime | None,
+    all_time: bool,
+) -> dict[str, int]:
+    """Pure COUNT for KPI-pending users (total/b2b/b2c); period applied in SQL."""
+    from modules.reports.kpi_heavy_counts_sql import sql_questionnaire_pending_counts
 
-    return {uid: org_id for uid, (_aa, org_id) in best.items()}
+    return await sql_questionnaire_pending_counts(
+        db,
+        assigned_from=assigned_from,
+        assigned_to=assigned_to,
+        all_time=all_time,
+    )
 
 
 def user_engagement_kpi_filled(
