@@ -50,6 +50,23 @@ async def orange_health_webhook(
     return success_response(result)
 
 
+@router.post("/redcliffe")
+async def redcliffe_webhook(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    service: WebhooksReceiverService = Depends(get_webhooks_receiver_service),
+):
+    raw_body = await request.body()
+    result = await service.handle_redcliffe_webhook(
+        db,
+        raw_body=raw_body,
+        api_endpoint_url=str(request.url.path),
+        request_headers=dict(request.headers),
+    )
+    await db.commit()
+    return success_response(result)
+
+
 @router.post("/aurae")
 async def aurae_webhook(
     payload: AuraeWebhookPayload,

@@ -185,6 +185,8 @@ class Settings:
     )
     REDCLIFFE_API_KEY: str = os.getenv("REDCLIFFE_API_KEY", "")
     REDCLIFFE_TIMEOUT_SECONDS: int = int(os.getenv("REDCLIFFE_TIMEOUT_SECONDS", "15"))
+    REDCLIFFE_WEBHOOK_AUTH_HEADER: str = os.getenv("REDCLIFFE_WEBHOOK_AUTH_HEADER", "")
+    REDCLIFFE_WEBHOOK_AUTH_VALUE: str = os.getenv("REDCLIFFE_WEBHOOK_AUTH_VALUE", "")
 
     # Aurae Face Scan (VIFC) partner API
     AURAE_BASE_URL: str = os.getenv("AURAE_BASE_URL", "")

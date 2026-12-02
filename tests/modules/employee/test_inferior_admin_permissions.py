@@ -136,6 +136,7 @@ def test_every_category_has_configurable_tasks():
         ("POST", "/auth/verify-otp"),
         ("POST", "/webhooks/healthians"),
         ("POST", "/webhooks/orange-health"),
+        ("POST", "/webhooks/redcliffe"),
         ("GET", "/checklist/my-tasks"),
         ("POST", "/support/tickets"),
         ("GET", "/experts/portal/me"),

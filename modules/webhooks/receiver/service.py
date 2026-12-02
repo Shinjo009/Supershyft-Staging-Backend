@@ -31,6 +31,14 @@ from modules.diagnostics.orange_health.webhook_payload import (
     resolve_webhook_engagement_context,
 )
 from modules.diagnostics.orange_health.webhook_verify import verify_orange_health_webhook_signature
+from modules.diagnostics.redcliffe.sync_log import persist_redcliffe_sync_log_isolated
+from modules.diagnostics.redcliffe.webhook_payload import (
+    build_sync_log_request_payload as build_redcliffe_sync_log_request_payload,
+    extract_webhook_type,
+    parse_redcliffe_webhook_body,
+    resolve_webhook_engagement_context as resolve_redcliffe_webhook_engagement_context,
+)
+from modules.diagnostics.redcliffe.webhook_verify import verify_redcliffe_webhook_auth
 from modules.engagement_notifications.repository import EngagementNotificationsRepository
 from modules.engagements.blood_bookings_access import get_current_row, read_schedule_from_row
 from modules.engagements.blood_bookings_repository import BloodBookingsRepository
@@ -954,4 +962,47 @@ class WebhooksReceiverService:
             "sync_log_id": sync_log_id,
             "event": event_name or None,
             "x_oh_event_id": event_id or None,
+        }
+
+    async def handle_redcliffe_webhook(
+        self,
+        db: AsyncSession,
+        *,
+        raw_body: bytes,
+        api_endpoint_url: str,
+        request_headers: dict[str, str],
+    ) -> dict[str, Any]:
+        """Verify optional auth, log webhook to integration_sync_logs only."""
+        verify_redcliffe_webhook_auth(
+            request_headers,
+            auth_header=settings.REDCLIFFE_WEBHOOK_AUTH_HEADER,
+            auth_value=settings.REDCLIFFE_WEBHOOK_AUTH_VALUE,
+        )
+
+        body = parse_redcliffe_webhook_body(raw_body)
+        webhook_type = extract_webhook_type(body)
+        engagement_id, user_id = await resolve_redcliffe_webhook_engagement_context(db, body)
+        request_payload = build_redcliffe_sync_log_request_payload(body=body)
+
+        await release_request_transaction(db)
+
+        response_payload = {
+            "handler_result": {
+                "received": True,
+                "webhook_type": webhook_type,
+            },
+        }
+        sync_log_id = await persist_redcliffe_sync_log_isolated(
+            engagement_id=engagement_id,
+            user_id=user_id,
+            api_url=api_endpoint_url,
+            request_payload=request_payload,
+            response_payload=response_payload,
+            status="success",
+        )
+
+        return {
+            "received": True,
+            "sync_log_id": sync_log_id,
+            "webhook_type": webhook_type,
         }
