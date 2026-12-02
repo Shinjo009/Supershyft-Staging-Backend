@@ -1463,31 +1463,34 @@ class ConsoleService:
 
         if is_redcliffe(pkg):
             from modules.diagnostics.redcliffe import service as redcliffe_location_service
-            from modules.geocoding.client import search_places_for_booking
+            from modules.diagnostics.redcliffe.booking_helpers import (
+                geocoded_dict_from_participant,
+                participant_address_matches_form,
+            )
 
-            async def _fallback_geocode() -> dict[str, Any]:
-                rows = await search_places_for_booking(
+            has_stored_coords = participant.latitude is not None and participant.longitude is not None
+            if (
+                for_reschedule
+                and has_stored_coords
+                and participant_address_matches_form(
+                    participant,
                     address_line=address_line,
                     landmark=landmark,
                     city=city,
                     pincode=pincode,
-                    primary=primary,
-                    limit=1,
+                )
+            ):
+                geocoded = geocoded_dict_from_participant(participant)
+            else:
+                geocoded = await redcliffe_location_service.resolve_coordinates_for_booking(
+                    db,
+                    address_line=address_line,
+                    landmark=landmark,
+                    city=city,
+                    pincode=pincode,
                     engagement_id=engagement_id,
                     user_id=user_id,
                 )
-                return rows[0] if rows else {}
-
-            geocoded = await redcliffe_location_service.resolve_coordinates_for_booking(
-                db,
-                address_line=address_line,
-                landmark=landmark,
-                city=city,
-                pincode=pincode,
-                engagement_id=engagement_id,
-                user_id=user_id,
-                fallback_geocode=_fallback_geocode,
-            )
         else:
             results = await search_places(
                 f"{city.strip()} {pincode.strip()}",
@@ -1501,6 +1504,12 @@ class ConsoleService:
         latitude = geocoded.get("latitude")
         longitude = geocoded.get("longitude")
         if latitude is None or longitude is None:
+            if is_redcliffe(pkg):
+                raise AppError(
+                    status_code=422,
+                    error_code="REDCLIFFE_LOCATION_LOOKUP_FAILED",
+                    message="Could not resolve location via Redcliffe. Check address, city, and pincode.",
+                )
             raise AppError(status_code=422, error_code="GEOCODE_FAILED", message="Could not geocode address")
 
         participant = await self._reload_participant(db, engagement_participant_id)

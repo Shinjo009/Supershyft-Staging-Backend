@@ -443,16 +443,6 @@ async def check_service_availability(
         if _is_redcliffe(pkg):
             from modules.diagnostics.redcliffe import service as redcliffe_location_service
 
-            async def _fallback_geocode() -> dict[str, Any]:
-                return await _geocode_for_booking(
-                    db,
-                    address_line=address_line,
-                    landmark=landmark,
-                    city=city,
-                    pincode=pincode,
-                    user_id=user_id,
-                )
-
             geocoded = await redcliffe_location_service.resolve_coordinates_for_booking(
                 db,
                 address_line=address_line,
@@ -460,7 +450,6 @@ async def check_service_availability(
                 city=city,
                 pincode=pincode,
                 user_id=user_id,
-                fallback_geocode=_fallback_geocode,
             )
         else:
             geocoded = await _geocode_for_booking(
@@ -474,7 +463,12 @@ async def check_service_availability(
         latitude = geocoded.get("latitude")
         longitude = geocoded.get("longitude")
         if latitude is None or longitude is None:
-            results.append({"user_id": user_id, "status": "error", "message": "Could not geocode address"})
+            loc_message = (
+                "Could not resolve location via Redcliffe. Check address, city, and pincode."
+                if _is_redcliffe(pkg)
+                else "Could not geocode address"
+            )
+            results.append({"user_id": user_id, "status": "error", "message": loc_message})
             continue
 
         user_result = await db.execute(select(User).where(User.user_id == user_id))

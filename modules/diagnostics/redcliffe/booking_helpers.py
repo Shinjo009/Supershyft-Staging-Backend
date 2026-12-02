@@ -19,6 +19,43 @@ def is_redcliffe_provider(provider: str | None) -> bool:
     return (provider or "").strip().lower() == "redcliffe"
 
 
+def _normalize_location_part(value: str | None) -> str:
+    return (value or "").strip().casefold()
+
+
+def participant_address_matches_form(
+    participant: Any,
+    *,
+    address_line: str,
+    landmark: str | None,
+    city: str,
+    pincode: str,
+) -> bool:
+    """True when submitted console address matches participant's stored location fields."""
+    return (
+        _normalize_location_part(getattr(participant, "address", None))
+        == _normalize_location_part(address_line)
+        and _normalize_location_part(getattr(participant, "landmark", None))
+        == _normalize_location_part(landmark)
+        and _normalize_location_part(getattr(participant, "city", None)) == _normalize_location_part(city)
+        and _normalize_location_part(getattr(participant, "pincode", None)) == _normalize_location_part(pincode)
+    )
+
+
+def geocoded_dict_from_participant(participant: Any) -> dict[str, Any]:
+    """Reuse participant lat/lng from a prior Redcliffe eloc resolution."""
+    lat = getattr(participant, "latitude", None)
+    lng = getattr(participant, "longitude", None)
+    return {
+        "latitude": float(lat) if lat is not None else None,
+        "longitude": float(lng) if lng is not None else None,
+        "state": getattr(participant, "state", None),
+        "country": getattr(participant, "country", None) or "India",
+        "city": getattr(participant, "city", None),
+        "geocoding_provider": "redcliffe",
+    }
+
+
 def build_redcliffe_place_query(
     *,
     address_line: str | None,

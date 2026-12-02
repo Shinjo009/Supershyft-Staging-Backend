@@ -7,7 +7,9 @@ from modules.diagnostics.redcliffe.booking_helpers import (
     build_redcliffe_cancel_payload,
     build_redcliffe_reschedule_payload,
     extract_redcliffe_booking_id,
+    geocoded_dict_from_participant,
     is_redcliffe_update_success,
+    participant_address_matches_form,
     slim_redcliffe_slots,
 )
 
@@ -71,3 +73,47 @@ def test_is_redcliffe_update_success():
         {"status": "Failed", "message": "Phlebo assigned"},
         expected_status="cancelled",
     )
+
+
+class _ParticipantStub:
+    def __init__(self, **kwargs):
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
+
+def test_participant_address_matches_form():
+    participant = _ParticipantStub(
+        address="123 Main St",
+        landmark="Near mall",
+        city="Mumbai",
+        pincode="400069",
+        latitude=19.0,
+        longitude=72.0,
+    )
+    assert participant_address_matches_form(
+        participant,
+        address_line="123 Main St",
+        landmark="Near mall",
+        city="Mumbai",
+        pincode="400069",
+    )
+    assert not participant_address_matches_form(
+        participant,
+        address_line="Different",
+        landmark="Near mall",
+        city="Mumbai",
+        pincode="400069",
+    )
+
+
+def test_geocoded_dict_from_participant():
+    participant = _ParticipantStub(
+        latitude=19.076,
+        longitude=72.8777,
+        state="Maharashtra",
+        country="India",
+        city="Mumbai",
+    )
+    data = geocoded_dict_from_participant(participant)
+    assert data["geocoding_provider"] == "redcliffe"
+    assert data["latitude"] == pytest.approx(19.076)

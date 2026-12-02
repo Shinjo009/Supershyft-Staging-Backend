@@ -160,6 +160,35 @@ async def _call_with_optional_session_log(
     return await _tracked_call(api_url=api_url, request_payload=request_payload, call=call)
 
 
+def _redcliffe_place_query_candidates(
+    *,
+    address_line: str | None,
+    landmark: str | None,
+    city: str | None,
+    pincode: str | None,
+) -> list[str]:
+    """Try progressively broader queries when Redcliffe area search returns no eloc."""
+    full = build_redcliffe_place_query(
+        address_line=address_line,
+        landmark=landmark,
+        city=city,
+        pincode=pincode,
+    )
+    city_pin = build_redcliffe_place_query(
+        address_line=None,
+        landmark=None,
+        city=city,
+        pincode=pincode,
+    )
+    pin_only = (pincode or "").strip()
+    candidates: list[str] = []
+    for item in (full, city_pin, pin_only):
+        text = (item or "").strip()
+        if text and text not in candidates:
+            candidates.append(text)
+    return candidates
+
+
 async def resolve_coordinates_for_booking(
     db: AsyncSession | None,
     *,
@@ -172,32 +201,35 @@ async def resolve_coordinates_for_booking(
     fallback_geocode: Callable[[], Awaitable[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Resolve lat/lng via Redcliffe search-area + eloc coordinates (partner-recommended path)."""
-    place_query = build_redcliffe_place_query(
+    queries = _redcliffe_place_query_candidates(
         address_line=address_line,
         landmark=landmark,
         city=city,
         pincode=pincode,
     )
-    if not place_query:
+    if not queries:
         return {}
 
     search_url = redcliffe_client.search_area_api_url()
-    search_req = {"place_query": place_query}
-    try:
-        search_data = await _call_with_optional_session_log(
-            db,
-            engagement_id=engagement_id,
-            user_id=user_id,
-            api_url=search_url,
-            request_payload=search_req,
-            call=lambda: redcliffe_client.search_area(place_query=place_query),
-        )
-    except (RedcliffeApiError, Exception):
-        if fallback_geocode is None:
-            return {}
-        return await fallback_geocode()
+    pin_from_query = (pincode or "").strip()
+    search_item: dict[str, Any] | None = None
+    for place_query in queries:
+        search_req = {"place_query": place_query}
+        try:
+            search_data = await _call_with_optional_session_log(
+                db,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                api_url=search_url,
+                request_payload=search_req,
+                call=lambda q=place_query: redcliffe_client.search_area(place_query=q),
+            )
+        except (RedcliffeApiError, Exception):
+            continue
+        search_item = _first_search_result(search_data)
+        if search_item is not None:
+            break
 
-    search_item = _first_search_result(search_data)
     if search_item is None:
         if fallback_geocode is None:
             return {}
@@ -225,7 +257,6 @@ async def resolve_coordinates_for_booking(
         if fallback_geocode is None:
             return {}
         return await fallback_geocode()
-    pin_from_query = (pincode or "").strip()
     if pin_from_query and not geocoded.get("pincode"):
         geocoded["pincode"] = pin_from_query
     return geocoded
