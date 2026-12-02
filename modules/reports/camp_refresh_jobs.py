@@ -111,6 +111,17 @@ async def _run_refresh_job(
         logger.exception("Camp refresh job %s failed", job_id)
         job.error = str(exc)
         job.status = CampRefreshJobStatus.FAILED
+        from modules.notifications.emergency import raise_emergency
+
+        await raise_emergency(
+            title="Camp report refresh failed",
+            source="reports.camp_refresh_job",
+            summary=str(exc),
+            severity="high",
+            exc=exc,
+            reference=job_id,
+            action_needed="Check camp report refresh logs and Metsights connectivity",
+        )
 
 
 def enqueue_camp_refresh_job(

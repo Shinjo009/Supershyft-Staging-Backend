@@ -2780,6 +2780,20 @@ class EngagementsService:
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant does not exist")
 
+        from modules.engagements.enums import EngagementPaymentType as EPT
+        from modules.engagements.participant_eligibility import ensure_participant_paid, engagement_payment_type_value
+
+        restricted_keys = {
+            "booking_id",
+            "blood_collection_date",
+            "blood_collection_time_slot",
+            "blood_collection_cabin",
+            "consultations",
+        }
+        if engagement_payment_type_value(engagement) == EPT.paid_by_patient.value:
+            if any(k in updates for k in restricted_keys):
+                ensure_participant_paid(participant)
+
         response: dict = {"engagement_id": engagement_id, "user_id": user_id}
 
         if "participant_department" in updates:
@@ -3133,6 +3147,10 @@ class EngagementsService:
                 message="You are not a participant in this engagement",
             )
 
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
+
         if _blood_collection_type_value(engagement.blood_collection_type) == BloodCollectionType.home_collection.value:
             raise AppError(
                 status_code=400,
@@ -3229,6 +3247,10 @@ class EngagementsService:
                 error_code="ACCESS_DENIED",
                 message="You are not a participant in this engagement",
             )
+
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
 
         booking_ids = participant.consultation_booking_ids or []
         if consultation_id not in booking_ids:
@@ -6279,6 +6301,25 @@ class EngagementsService:
             newly_enrolled = False
             user_id = int(user.user_id)
             profile_on_metsights = bool((user.metsights_profile_id or "").strip())
+
+            from modules.engagements.participant_eligibility import engagement_payment_type_value
+
+            participant_row = participants_by_user.get(user_id)
+            if participant_row is None and user_id in enrolled_user_ids:
+                participant_row = await self._repository.get_participant_for_user_engagement(
+                    db,
+                    user_id=user_id,
+                    engagement_id=engagement.engagement_id,
+                )
+            if (
+                participant_row is not None
+                and engagement_payment_type_value(engagement) == EngagementPaymentType.paid_by_patient.value
+                and not bool(getattr(participant_row, "paid", True))
+            ):
+                base["status"] = "skipped"
+                base["reason"] = "payment_required"
+                results.append(base)
+                continue
 
             try:
                 async with db.begin_nested():

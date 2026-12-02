@@ -1669,7 +1669,10 @@ class EngagementsRepository:
         *,
         collection_date: date,
     ) -> list[PretestReminderParticipant]:
-        """Return participants (paid or not) for scheduled/running engagements with blood collection on collection_date."""
+        """Return paid participants with confirmed lab bookings for scheduled/running engagements on collection_date."""
+        from modules.bookings.booking_fulfillment import lab_booking_ready_sql_filter
+        from modules.engagements.participant_eligibility import paid_participant_sql_filter
+
         curr_pbb = current_blood_booking_subquery()
         query = (
             select(
@@ -1690,6 +1693,8 @@ class EngagementsRepository:
                 EngagementNotification.engagement_id == Engagement.engagement_id,
             )
             .where(self._scheduled_or_running_engagement_status_filter())
+            .where(paid_participant_sql_filter())
+            .where(lab_booking_ready_sql_filter())
             .where(curr_pbb.c.collection_date == collection_date)
             .where(EngagementNotification.event_code == "reminders.pretest")
             .distinct()
@@ -1780,8 +1785,15 @@ class EngagementsRepository:
             )
             .where(
                 EngagementParticipant.engagement_id.in_(candidate_ids),
+                EngagementParticipant.paid.is_(True),
                 ParticipantBloodBooking.collection_date == collection_date,
                 ParticipantBloodBooking.status == "active",
+            )
+            .where(
+                or_(
+                    EngagementParticipant.booking_fulfillment_status.is_(None),
+                    EngagementParticipant.booking_fulfillment_status == "succeeded",
+                )
             )
             .distinct()
         )
@@ -1956,10 +1968,11 @@ class EngagementsRepository:
 
         Engagement gates first (running only, BioAI/blood+consultation type,
         ready-to-book notification configured, consultations offered, online or
-        offline-with-enabled consultation slots). Then participant gates: blood
-        report ready on an active non-resample participant_blood_bookings row
+        offline-with-enabled consultation slots). Then participant gates: paid
+        participants with confirmed lab booking (fulfillment succeeded or legacy),
+        blood report ready on an active non-resample participant_blood_bookings row
         (raw + archived PDF URL; BioAI/IHR not required), and at least one
-        offered consultation type still unscheduled. Paid status is ignored.
+        offered consultation type still unscheduled.
         Dedup of already-sent notifications happens in the dispatcher.
         """
         from core.config import settings
@@ -2012,7 +2025,12 @@ class EngagementsRepository:
                 ee.notification_services
             FROM engagement_participants ep
             JOIN eligible_engagements ee ON ee.engagement_id = ep.engagement_id
-            WHERE EXISTS (
+            WHERE ep.paid IS TRUE
+              AND (
+                    ep.booking_fulfillment_status IS NULL
+                 OR ep.booking_fulfillment_status = 'succeeded'
+              )
+              AND EXISTS (
                     SELECT 1
                     FROM participant_blood_bookings pbb
                     WHERE pbb.engagement_participant_id = ep.engagement_participant_id

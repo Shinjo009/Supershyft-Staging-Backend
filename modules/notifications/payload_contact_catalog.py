@@ -147,6 +147,7 @@ _EVENT_PAYLOAD_FIELDS: dict[str, tuple[PayloadContactField, ...]] = {
     "bookings.blood_test.rescheduled": _COMMON_ROOT + _PARTICIPANT_DETAILS,
     "bookings.blood_test.cancelled": _COMMON_ROOT + _PARTICIPANT_DETAILS,
     "system.auto_booking_failed": _COMMON_ROOT + _PARTICIPANT_DETAILS,
+    "system.emergency": _COMMON_ROOT + _PARTICIPANT_DETAILS,
     "system.error": _COMMON_ROOT + _PARTICIPANT_DETAILS,
 }
 

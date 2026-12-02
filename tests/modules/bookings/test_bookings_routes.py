@@ -16,6 +16,12 @@ from core.security import create_jwt_token
 from modules.users.models import User
 
 
+@pytest.fixture(autouse=True)
+def _inline_booking_background_delivery(monkeypatch):
+    """Run post-payment provider booking on the request thread (test visibility)."""
+    monkeypatch.setattr(settings, "NOTIFICATION_DEFER_HTTP_DELIVERY", False)
+
+
 def _auth_header(user_id: int) -> dict[str, str]:
     from tests.helpers.auth import user_auth_header
     return user_auth_header(user_id)
@@ -1717,8 +1723,20 @@ async def test_book_bio_ai_verifies_and_finalizes(async_client, test_db_session,
     data = response.json()["data"]
     assert data["payment_verified"] is True
     assert data["members"][0]["status"] == "success"
-    assert data["members"][0]["booking_id"] == "HI940020"
+    assert data["members"][0]["paid"] is True
+    assert data["members"][0]["booking_status"] == "confirmed"
     mock_freeze.assert_awaited_once()
+
+    bid_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT pbb.booking_id FROM participant_blood_bookings pbb "
+                "JOIN engagement_participants ep ON ep.engagement_participant_id = pbb.engagement_participant_id "
+                "WHERE ep.engagement_id = 940120"
+            )
+        )
+    ).scalar_one()
+    assert bid_row == "HI940020"
 
     eng_row = (
         await test_db_session.execute(

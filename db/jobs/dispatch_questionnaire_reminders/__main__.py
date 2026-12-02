@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from dotenv import load_dotenv
-
+from db.jobs._runtime import cli_entry
 from db.jobs.dispatch_questionnaire_reminders.command import main
 
-
 if __name__ == "__main__":
-    load_dotenv(override=False)
-    raise SystemExit(main())
+    cli_entry(main, source="dispatch_questionnaire_reminders")

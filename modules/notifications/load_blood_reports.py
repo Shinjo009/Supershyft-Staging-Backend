@@ -586,6 +586,10 @@ async def _get_eligible_participants(
             )
         )
     )
+    from modules.bookings.booking_fulfillment import lab_booking_ready_sql_filter
+    from modules.engagements.participant_eligibility import paid_participant_sql_filter
+
+    query = query.where(paid_participant_sql_filter()).where(lab_booking_ready_sql_filter())
     if not ignore_engagement_date:
         query = query.where(curr_pbb.c.collection_date <= today)
     if not all_engagements:

@@ -412,15 +412,154 @@ async def _apply_complementary_consultation(
         engagement.engagement_type = base_type_id
 
 
+def _normalize_booking_endpoint_type_code(code: str | None) -> str | None:
+    if code is None:
+        return None
+    normalized = (code or "").strip().lower()
+    if normalized in _WITH_CONSULTATION_CODE.values():
+        for base, with_cc in _WITH_CONSULTATION_CODE.items():
+            if normalized == with_cc:
+                return base
+    return normalized or None
+
+
+async def _assert_active_engagement_type_code(db: AsyncSession, code: str) -> None:
+    result = await db.execute(
+        select(EngagementType.id).where(
+            EngagementType.code == code,
+            EngagementType.is_active.is_(True),
+        )
+    )
+    if result.scalar_one_or_none() is None:
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_ENGAGEMENT_TYPE",
+            message=f"Unknown or inactive engagement type: {code}",
+        )
+
+
+async def _assign_draft_onboarding_assistants(
+    db: AsyncSession,
+    *,
+    engagement_id: int,
+    engagements_service: EngagementsService,
+) -> None:
+    try:
+        await engagements_service._assign_default_onboarding_assistants(
+            db,
+            engagement_id=engagement_id,
+            organization_id=None,
+        )
+    except Exception:
+        logger.exception(
+            "Default onboarding assistant assignment failed for draft engagement_id=%s",
+            engagement_id,
+        )
+
+
+async def _schedule_draft_setup_after_serviceable(
+    db: AsyncSession,
+    *,
+    engagement_id: int,
+    engagements_service: EngagementsService,
+) -> None:
+    from modules.bookings.booking_fulfillment_job import schedule_draft_package_notification_setup
+
+    await schedule_draft_package_notification_setup(
+        db=db,
+        engagement_id=engagement_id,
+        engagements_service=engagements_service,
+    )
+
+
+async def _assert_engagement_type_matches_finalize_endpoint(
+    db: AsyncSession,
+    engagement: Engagement,
+    engagement_type_code: str | None,
+) -> None:
+    if engagement_type_code is None or engagement.engagement_type is None:
+        return
+    result = await db.execute(
+        select(EngagementType.code).where(EngagementType.id == engagement.engagement_type)
+    )
+    existing_raw = (result.scalar_one_or_none() or "").strip().lower()
+    existing_base = _normalize_booking_endpoint_type_code(existing_raw)
+    endpoint_base = _normalize_booking_endpoint_type_code(engagement_type_code)
+    if existing_base and endpoint_base and existing_base != endpoint_base:
+        raise AppError(
+            status_code=422,
+            error_code="ENGAGEMENT_TYPE_MISMATCH",
+            message=(
+                f"Engagement type was set at draft as {existing_base}; "
+                f"finalize endpoint expects {endpoint_base}"
+            ),
+        )
+
+
+async def _finalize_paid_b2c_member_after_verify(
+    db: AsyncSession,
+    *,
+    engagement: Engagement,
+    participant: EngagementParticipant,
+    engagement_type_code: str | None,
+    pkg: DiagnosticPackage | None,
+    preserve_engagement_status: bool,
+) -> None:
+    from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_PENDING
+
+    from datetime import datetime, timezone
+
+    participant.paid = True
+    participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
+    participant.booking_fulfillment_attempts = int(getattr(participant, "booking_fulfillment_attempts", 0) or 0)
+    participant.booking_fulfillment_error = None
+    participant.booking_fulfillment_updated_at = datetime.now(timezone.utc)
+    db.add(participant)
+
+    if engagement_type_code and engagement.engagement_type is None and pkg is not None:
+        base_type_id = await _resolve_engagement_type_id(db, engagement_type_code)
+        await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
+    elif engagement_type_code and engagement.engagement_type is not None:
+        await _assert_engagement_type_matches_finalize_endpoint(db, engagement, engagement_type_code)
+
+    if not preserve_engagement_status and (engagement.status or "").strip().lower() == "draft":
+        engagement.status = "scheduled"
+    db.add(engagement)
+    await db.flush()
+
+
+def _member_verify_response_payload(
+    *,
+    user_id: int,
+    engagement_id: int,
+    participant: EngagementParticipant,
+) -> dict[str, Any]:
+    from modules.bookings.booking_fulfillment import booking_status_for_api
+
+    status = booking_status_for_api(participant) or "processing"
+    return {
+        "user_id": user_id,
+        "engagement_id": engagement_id,
+        "paid": True,
+        "booking_status": status,
+        "status": "success",
+        "message": "Payment recorded; booking is being confirmed",
+    }
+
+
 async def check_service_availability(
     db: AsyncSession,
     *,
     members: list[dict[str, Any]],
     engagements_service: EngagementsService,
     booked_by_user_id: int,
+    engagement_type_code: str | None = None,
 ) -> list[dict[str, Any]]:
     """Check provider serviceability and create draft engagements for serviceable members."""
     results: list[dict[str, Any]] = []
+
+    if engagement_type_code:
+        await _assert_active_engagement_type_code(db, engagement_type_code)
 
     for member in members:
         user_id = member["user_id"]
@@ -543,6 +682,12 @@ async def check_service_availability(
         db.add(participant)
         await db.flush()
 
+        if engagement_type_code:
+            base_type_id = await _resolve_engagement_type_id(db, engagement_type_code)
+            await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
+            db.add(engagement)
+            await db.flush()
+
         if _is_orange_health(pkg):
             await db.commit()
             oh_result = await orange_health_flow.check_serviceability_at_location(
@@ -562,6 +707,14 @@ async def check_service_availability(
                     "message": oh_result.get("message", "Location is not serviceable"),
                 })
                 continue
+            await _assign_draft_onboarding_assistants(
+                db, engagement_id=int(engagement.engagement_id), engagements_service=engagements_service
+            )
+            await db.flush()
+            await db.commit()
+            await _schedule_draft_setup_after_serviceable(
+                db, engagement_id=int(engagement.engagement_id), engagements_service=engagements_service
+            )
             results.append({
                 "user_id": user_id,
                 "engagement_id": engagement.engagement_id,
@@ -589,6 +742,14 @@ async def check_service_availability(
                     "message": rc_result.get("message", "Location is not serviceable"),
                 })
                 continue
+            await _assign_draft_onboarding_assistants(
+                db, engagement_id=int(engagement.engagement_id), engagements_service=engagements_service
+            )
+            await db.flush()
+            await db.commit()
+            await _schedule_draft_setup_after_serviceable(
+                db, engagement_id=int(engagement.engagement_id), engagements_service=engagements_service
+            )
             results.append({
                 "user_id": user_id,
                 "engagement_id": engagement.engagement_id,
@@ -654,7 +815,14 @@ async def check_service_availability(
         participant.healthians_zone_id = str(zone_id) if zone_id else None
         db.add(participant)
         await db.flush()
+        await _assign_draft_onboarding_assistants(
+            db, engagement_id=int(engagement.engagement_id), engagements_service=engagements_service
+        )
+        await db.flush()
         await db.commit()
+        await _schedule_draft_setup_after_serviceable(
+            db, engagement_id=int(engagement.engagement_id), engagements_service=engagements_service
+        )
 
         results.append({
             "user_id": user_id,
@@ -960,6 +1128,20 @@ async def lock_slots(
         if participant is None:
             results.append({"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "User is not a participant"})
             continue
+
+        if (engagement.status or "").strip().lower() != "draft":
+            from modules.engagements.participant_eligibility import ensure_participant_paid
+
+            try:
+                ensure_participant_paid(participant)
+            except AppError as exc:
+                results.append({
+                    "user_id": user_id,
+                    "engagement_id": engagement_id,
+                    "status": "error",
+                    "message": exc.message,
+                })
+                continue
 
         if not engagement.diagnostic_package_id:
             results.append({"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "No diagnostic package"})
@@ -1493,6 +1675,20 @@ async def verify_and_finalize_engagement_code_payment(
         )
         engagement = engagement_result.scalar_one_or_none()
         if engagement is not None and bool(engagement.auto_booking):
+            from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_PENDING
+
+            participant_result = await db.execute(
+                select(EngagementParticipant)
+                .where(EngagementParticipant.engagement_id == member["engagement_id"])
+                .where(EngagementParticipant.user_id == member["user_id"])
+                .order_by(EngagementParticipant.engagement_participant_id.desc())
+                .limit(1)
+            )
+            auto_participant = participant_result.scalar_one_or_none()
+            if auto_participant is not None and getattr(auto_participant, "booking_fulfillment_status", None) is None:
+                auto_participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
+                db.add(auto_participant)
+                await db.flush()
             booking_results = await create_healthians_booking_after_payment(
                 db,
                 members=[member],
@@ -1500,6 +1696,7 @@ async def verify_and_finalize_engagement_code_payment(
                 engagements_service=engagements_service,
                 allow_active_engagement_status=True,
                 preserve_engagement_status=True,
+                payment_already_finalized=True,
             )
             member_results.extend(booking_results)
         else:
@@ -1585,23 +1782,93 @@ async def verify_and_finalize_draft_bookings(
             bookings = list(bookings_result.scalars().all())
 
     members = _members_from_order_bookings(bookings)
-    member_results = await create_healthians_booking_after_payment(
-        db,
-        members=members,
-        caller_user_id=caller_user_id,
-        engagement_type_code=engagement_type_code,
-        engagements_service=engagements_service,
-    )
+    member_results: list[dict[str, Any]] = []
+    for member in members:
+        engagement_id = int(member["engagement_id"])
+        user_id = int(member["user_id"])
+        engagement_result = await db.execute(
+            select(Engagement).where(Engagement.engagement_id == engagement_id)
+        )
+        engagement = engagement_result.scalar_one_or_none()
+        if engagement is None:
+            member_results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "status": "error",
+                "message": "Engagement not found",
+            })
+            continue
 
-    from modules.notifications.payment_emit_context import try_emit_payments_completed_after_verify
+        participant_result = await db.execute(
+            select(EngagementParticipant)
+            .where(EngagementParticipant.engagement_id == engagement_id)
+            .where(EngagementParticipant.user_id == user_id)
+            .order_by(EngagementParticipant.engagement_participant_id.desc())
+            .limit(1)
+        )
+        participant = participant_result.scalar_one_or_none()
+        if participant is None:
+            member_results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "status": "error",
+                "message": "User not enrolled",
+            })
+            continue
 
-    await try_emit_payments_completed_after_verify(
-        db,
-        razorpay_order_id=razorpay_order_id,
-        payer_user_id=caller_user_id,
-        bookings=bookings,
-        razorpay_payment_id=verify_result.get("payment_id") or razorpay_payment_id,
-    )
+        pkg = None
+        if engagement.diagnostic_package_id:
+            pkg = await _get_diagnostic_package(db, int(engagement.diagnostic_package_id))
+
+        from modules.bookings.booking_fulfillment import (
+            BOOKING_FULFILLMENT_SUCCEEDED,
+            booking_status_for_api,
+        )
+
+        existing_bid = await current_booking_id(db, participant)
+        fulfillment = (getattr(participant, "booking_fulfillment_status", None) or "").strip().lower()
+        if bool(participant.paid) and (
+            fulfillment == BOOKING_FULFILLMENT_SUCCEEDED or existing_bid
+        ):
+            member_results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "paid": True,
+                "booking_status": booking_status_for_api(participant) or "confirmed",
+                "status": "success",
+                "message": "Payment already recorded",
+                "booking_id": existing_bid,
+            })
+            continue
+
+        try:
+            await _assert_engagement_type_matches_finalize_endpoint(
+                db, engagement, engagement_type_code
+            )
+        except AppError as exc:
+            member_results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "status": "error",
+                "message": exc.message,
+            })
+            continue
+
+        await _finalize_paid_b2c_member_after_verify(
+            db,
+            engagement=engagement,
+            participant=participant,
+            engagement_type_code=engagement_type_code,
+            pkg=pkg,
+            preserve_engagement_status=False,
+        )
+        member_results.append(
+            _member_verify_response_payload(
+                user_id=user_id,
+                engagement_id=engagement_id,
+                participant=participant,
+            )
+        )
 
     return {
         "payment_verified": True,
@@ -1609,6 +1876,16 @@ async def verify_and_finalize_draft_bookings(
         "razorpay_payment_id": verify_result.get("payment_id") or razorpay_payment_id,
         "booking_ids": verify_result.get("booking_ids") or [],
         "members": member_results,
+        "_schedule_fulfillment": {
+            "members": members,
+            "caller_user_id": caller_user_id,
+            "engagement_type_code": engagement_type_code,
+            "engagements_service": engagements_service,
+            "razorpay_order_id": razorpay_order_id,
+            "payer_user_id": caller_user_id,
+            "razorpay_payment_id": verify_result.get("payment_id") or razorpay_payment_id,
+            "bookings": bookings,
+        },
     }
 
 
@@ -1782,6 +2059,8 @@ async def fulfill_auto_partner_booking_for_members(
     preserve_engagement_status: bool = False,
 ) -> list[dict[str, Any]]:
     """Create partner lab orders for members whose engagements have auto_booking enabled."""
+    from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_PENDING
+
     auto_members: list[dict[str, Any]] = []
     for member in members:
         engagement_id = member.get("engagement_id")
@@ -1792,16 +2071,59 @@ async def fulfill_auto_partner_booking_for_members(
         )
         engagement = engagement_result.scalar_one_or_none()
         if engagement is not None and bool(engagement.auto_booking):
+            user_id = member.get("user_id")
+            if user_id is not None:
+                participant_result = await db.execute(
+                    select(EngagementParticipant)
+                    .where(EngagementParticipant.engagement_id == int(engagement_id))
+                    .where(EngagementParticipant.user_id == int(user_id))
+                    .order_by(EngagementParticipant.engagement_participant_id.desc())
+                    .limit(1)
+                )
+                participant = participant_result.scalar_one_or_none()
+                if participant is not None and getattr(participant, "booking_fulfillment_status", None) is None:
+                    participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
+                    db.add(participant)
             auto_members.append(member)
     if not auto_members:
         return []
+    await db.flush()
     return await create_healthians_booking_after_payment(
         db,
         members=auto_members,
         caller_user_id=caller_user_id,
         engagements_service=engagements_service,
-        allow_active_engagement_status=allow_active_engagement_status,
+        allow_active_engagement_status=True,
         preserve_engagement_status=preserve_engagement_status,
+        payment_already_finalized=True,
+    )
+
+
+async def _notify_auto_booking_provider_failure(
+    db: AsyncSession,
+    *,
+    engagement_id: int | None,
+    user_id: int | None,
+    pkg: DiagnosticPackage | None,
+    message: str,
+    participant: EngagementParticipant | None = None,
+    attempt_number: int | None = None,
+    provider_response_summary: str | None = None,
+) -> None:
+    from modules.notifications.emergency import emit_auto_booking_failed
+
+    provider = (getattr(pkg, "diagnostic_provider", None) or "").strip() if pkg else ""
+    package_name = (getattr(pkg, "package_name", None) or "").strip() if pkg else ""
+    await emit_auto_booking_failed(
+        db,
+        engagement_id=engagement_id,
+        user_id=user_id,
+        provider=provider or None,
+        package_name=package_name or None,
+        exc_or_message=message,
+        attempt_number=attempt_number
+        or (getattr(participant, "booking_fulfillment_attempts", None) if participant else None),
+        provider_response_summary=provider_response_summary,
     )
 
 
@@ -1815,6 +2137,7 @@ async def create_healthians_booking_after_payment(
     vendor_billing_user_id_override: str | None = None,
     allow_active_engagement_status: bool = False,
     preserve_engagement_status: bool = False,
+    payment_already_finalized: bool = False,
 ) -> list[dict[str, Any]]:
     """After payment succeeds, create provider booking for each member using their drafted engagement."""
     results: list[dict[str, Any]] = []
@@ -1853,9 +2176,23 @@ async def create_healthians_booking_after_payment(
             })
             continue
 
+        if payment_already_finalized:
+            from modules.engagements.participant_eligibility import ensure_participant_paid
+
+            try:
+                ensure_participant_paid(participant)
+            except AppError as exc:
+                results.append({
+                    "user_id": user_id,
+                    "engagement_id": engagement_id,
+                    "status": "error",
+                    "message": exc.message,
+                })
+                continue
+
         status_lower = (engagement.status or "").lower()
         existing_bid = await current_booking_id(db, participant)
-        if status_lower == "scheduled" and existing_bid:
+        if existing_bid:
             results.append({
                 "user_id": user_id,
                 "engagement_id": engagement_id,
@@ -1866,7 +2203,7 @@ async def create_healthians_booking_after_payment(
             continue
 
         allowed_statuses = {"draft"}
-        if allow_active_engagement_status:
+        if allow_active_engagement_status or payment_already_finalized:
             allowed_statuses.update({"scheduled", "running"})
         if status_lower not in allowed_statuses:
             results.append({"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "Engagement is not in draft status"})
@@ -1902,13 +2239,23 @@ async def create_healthians_booking_after_payment(
                 partner_notes="",
             )
             if oh_result.get("status") == "success":
-                participant.paid = True
-                db.add(participant)
+                if not payment_already_finalized:
+                    participant.paid = True
+                    db.add(participant)
                 base_type_id = await _resolve_engagement_type_id(db, engagement_type_code) if engagement_type_code else None
-                await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
-                if not preserve_engagement_status:
+                if engagement.engagement_type is None or not payment_already_finalized:
+                    await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
+                if not preserve_engagement_status and not payment_already_finalized:
                     engagement.status = "scheduled"
                 if engagements_service is not None and engagement.organization_id is None:
+                    if payment_already_finalized:
+                        from modules.bookings import draft_post_setup
+
+                        await draft_post_setup.apply_draft_b2c_package_and_notification_defaults(
+                            db,
+                            engagement_id=int(engagement.engagement_id),
+                            engagements_service=engagements_service,
+                        )
                     coll_row = await get_current_row(db, participant)
                     sched_after = read_schedule_from_row(coll_row)
                     await engagements_service.apply_b2c_defaults_and_notify_after_booking(
@@ -1920,6 +2267,16 @@ async def create_healthians_booking_after_payment(
                     )
                 await db.flush()
             results.append(oh_result)
+            if (oh_result.get("status") or "").lower() != "success":
+                await _notify_auto_booking_provider_failure(
+                    db,
+                    engagement_id=engagement_id,
+                    user_id=user_id,
+                    pkg=pkg,
+                    message=str(oh_result.get("message") or "Orange Health booking failed"),
+                    participant=participant,
+                    provider_response_summary=str(oh_result.get("message") or ""),
+                )
             continue
         if _is_redcliffe(pkg):
             rc_result = await redcliffe_flow.create_booking_for_member(
@@ -1934,13 +2291,23 @@ async def create_healthians_booking_after_payment(
                 is_credit=True,
             )
             if rc_result.get("status") == "success":
-                participant.paid = True
-                db.add(participant)
+                if not payment_already_finalized:
+                    participant.paid = True
+                    db.add(participant)
                 base_type_id = await _resolve_engagement_type_id(db, engagement_type_code) if engagement_type_code else None
-                await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
-                if not preserve_engagement_status:
+                if engagement.engagement_type is None or not payment_already_finalized:
+                    await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
+                if not preserve_engagement_status and not payment_already_finalized:
                     engagement.status = "scheduled"
                 if engagements_service is not None and engagement.organization_id is None:
+                    if payment_already_finalized:
+                        from modules.bookings import draft_post_setup
+
+                        await draft_post_setup.apply_draft_b2c_package_and_notification_defaults(
+                            db,
+                            engagement_id=int(engagement.engagement_id),
+                            engagements_service=engagements_service,
+                        )
                     coll_row = await get_current_row(db, participant)
                     sched_after = read_schedule_from_row(coll_row)
                     await engagements_service.apply_b2c_defaults_and_notify_after_booking(
@@ -1952,6 +2319,16 @@ async def create_healthians_booking_after_payment(
                     )
                 await db.flush()
             results.append(rc_result)
+            if (rc_result.get("status") or "").lower() != "success":
+                await _notify_auto_booking_provider_failure(
+                    db,
+                    engagement_id=engagement_id,
+                    user_id=user_id,
+                    pkg=pkg,
+                    message=str(rc_result.get("message") or "Redcliffe booking failed"),
+                    participant=participant,
+                    provider_response_summary=str(rc_result.get("message") or ""),
+                )
             continue
         if not _is_healthians(pkg):
             results.append({"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "Not a supported package"})
@@ -2097,6 +2474,15 @@ async def create_healthians_booking_after_payment(
                 status="failed",
                 error_message=str(exc),
             )
+            await _notify_auto_booking_provider_failure(
+                db,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                pkg=pkg,
+                message=str(exc),
+                participant=participant,
+                provider_response_summary=str(exc),
+            )
             results.append({"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": str(exc)})
             continue
 
@@ -2112,17 +2498,28 @@ async def create_healthians_booking_after_payment(
         )
 
         if resp.get("status") is not True:
+            fail_msg = str(resp.get("message", "Booking failed"))
+            await _notify_auto_booking_provider_failure(
+                db,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                pkg=pkg,
+                message=fail_msg,
+                participant=participant,
+                provider_response_summary=fail_msg,
+            )
             results.append({
                 "user_id": user_id,
                 "engagement_id": engagement_id,
                 "status": "error",
-                "message": resp.get("message", "Booking failed"),
+                "message": fail_msg,
             })
             continue
 
         booking_id = resp.get("booking_id", "")
-        participant.paid = True
-        db.add(participant)
+        if not payment_already_finalized:
+            participant.paid = True
+            db.add(participant)
         coll_row = await get_or_create_current(db, participant)
         coll_row.booking_id = str(booking_id)
         coll_row.barcode = str(booking_id)
@@ -2130,11 +2527,20 @@ async def create_healthians_booking_after_payment(
         await db.flush()
         sched_after = read_schedule_from_row(coll_row)
         base_type_id = await _resolve_engagement_type_id(db, engagement_type_code) if engagement_type_code else None
-        await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
-        if not preserve_engagement_status:
+        if engagement.engagement_type is None or not payment_already_finalized:
+            await _apply_complementary_consultation(db, engagement, pkg, base_type_id)
+        if not preserve_engagement_status and not payment_already_finalized:
             engagement.status = "scheduled"
 
         if engagements_service is not None and engagement.organization_id is None:
+            if payment_already_finalized:
+                from modules.bookings import draft_post_setup
+
+                await draft_post_setup.apply_draft_b2c_package_and_notification_defaults(
+                    db,
+                    engagement_id=int(engagement.engagement_id),
+                    engagements_service=engagements_service,
+                )
             await engagements_service.apply_b2c_defaults_and_notify_after_booking(
                 db,
                 engagement=engagement,
@@ -2199,6 +2605,15 @@ async def cancel_healthians_participant_booking(
     repository: EngagementsRepository,
 ) -> dict[str, Any]:
     """Cancel a Healthians booking for an engagement participant and clear local booking fields."""
+    from modules.bookings.booking_fulfillment import fulfillment_blocks_reschedule
+
+    if fulfillment_blocks_reschedule(participant):
+        raise AppError(
+            status_code=409,
+            error_code="BOOKING_FULFILLMENT_IN_PROGRESS",
+            message="Booking is being confirmed, try again shortly",
+        )
+
     booking_id = (await current_booking_id(db, participant)) or ""
     if not booking_id:
         raise AppError(
@@ -3124,6 +3539,15 @@ async def reschedule_home_collection_participant_booking(
     reschedule_reason: str,
     reschedule_explanation: str | None = None,
 ) -> dict[str, Any]:
+    from modules.bookings.booking_fulfillment import fulfillment_blocks_reschedule
+
+    if fulfillment_blocks_reschedule(participant):
+        raise AppError(
+            status_code=409,
+            error_code="BOOKING_FULFILLMENT_IN_PROGRESS",
+            message="Booking is being confirmed, try again shortly",
+        )
+
     pkg = await _get_diagnostic_package_for_user_engagement(
         db, engagement=engagement, user_id=participant.user_id
     )
@@ -3331,8 +3755,33 @@ async def get_user_draft_engagements(
     *,
     user_id: int,
 ) -> list[dict[str, Any]]:
-    """Return draft engagements where user is participant or booker."""
-    # Distinct IDs only: full-row DISTINCT fails on PG json (consultations).
+    """Return draft engagements and in-flight B2C bookings where user is participant or booker."""
+    from modules.bookings.booking_fulfillment import (
+        BOOKING_FULFILLMENT_FAILED,
+        BOOKING_FULFILLMENT_IN_PROGRESS,
+        BOOKING_FULFILLMENT_PENDING,
+        booking_status_for_api,
+    )
+
+    fulfillment_statuses = (
+        BOOKING_FULFILLMENT_PENDING,
+        BOOKING_FULFILLMENT_IN_PROGRESS,
+        BOOKING_FULFILLMENT_FAILED,
+    )
+    tracked_ids = (
+        select(Engagement.engagement_id)
+        .join(EngagementParticipant, EngagementParticipant.engagement_id == Engagement.engagement_id)
+        .where(
+            or_(
+                EngagementParticipant.user_id == user_id,
+                EngagementParticipant.booked_by_user_id == user_id,
+            )
+        )
+        .where(Engagement.organization_id.is_(None))
+        .where(Engagement.status == "scheduled")
+        .where(EngagementParticipant.booking_fulfillment_status.in_(fulfillment_statuses))
+        .distinct()
+    )
     draft_ids = (
         select(Engagement.engagement_id)
         .join(EngagementParticipant, EngagementParticipant.engagement_id == Engagement.engagement_id)
@@ -3345,20 +3794,43 @@ async def get_user_draft_engagements(
         .where(Engagement.status == "draft")
         .distinct()
     )
-    query = select(Engagement).where(Engagement.engagement_id.in_(draft_ids))
+    query = select(Engagement).where(
+        or_(
+            Engagement.engagement_id.in_(draft_ids),
+            Engagement.engagement_id.in_(tracked_ids),
+        )
+    )
     result = await db.execute(query)
     engagements = result.scalars().all()
 
     output: list[dict[str, Any]] = []
     for engagement in engagements:
+        participant_result = await db.execute(
+            select(EngagementParticipant)
+            .where(EngagementParticipant.engagement_id == engagement.engagement_id)
+            .where(
+                or_(
+                    EngagementParticipant.user_id == user_id,
+                    EngagementParticipant.booked_by_user_id == user_id,
+                )
+            )
+            .order_by(EngagementParticipant.engagement_participant_id.desc())
+            .limit(1)
+        )
+        participant = participant_result.scalar_one_or_none()
         address = (engagement.address or "").strip() or None
         resume_step = "booking_date" if address else "address"
-        output.append({
+        item: dict[str, Any] = {
             "engagement_id": engagement.engagement_id,
             "status": engagement.status,
             "resume_step": resume_step,
             "address": address,
-        })
+        }
+        if participant is not None:
+            api_status = booking_status_for_api(participant)
+            if api_status:
+                item["booking_status"] = api_status
+        output.append(item)
     return output
 
 

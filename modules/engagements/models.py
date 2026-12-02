@@ -300,6 +300,10 @@ class EngagementParticipant(Base):
     longitude = Column(Float, nullable=True)
     healthians_zone_id = Column(String, nullable=True)
     paid = Column(Boolean, nullable=False, default=True, server_default="true")
+    booking_fulfillment_status = Column(String(32), nullable=True)
+    booking_fulfillment_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    booking_fulfillment_error = Column(Text, nullable=True)
+    booking_fulfillment_updated_at = Column(DateTime(timezone=True), nullable=True)
     booker_message = Column(String(1000), nullable=True)
     booker_relation = Column(String(32), nullable=True)
 

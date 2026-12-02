@@ -141,3 +141,22 @@ async def test_legacy_onboarding_maps_to_users_onboarded(test_db_session):
     from modules.notifications.events_catalog import map_legacy_event_code
 
     assert map_legacy_event_code("onboarding") == "users.onboarded"
+
+
+@pytest.mark.asyncio
+async def test_emit_returns_empty_when_no_bindings(caplog):
+    engine = NotificationEngine(
+        binding_resolver=MagicMock(),
+        recipient_resolver=MagicMock(),
+        notifications_service=AsyncMock(),
+        notifications_repository=AsyncMock(),
+    )
+    engine._binding_resolver.resolve = AsyncMock(return_value=[])
+    with caplog.at_level("WARNING"):
+        ids = await engine.emit(
+            AsyncMock(),
+            event_code="system.emergency",
+            context={},
+        )
+    assert ids == []
+    assert any("no bindings configured" in record.message for record in caplog.records)

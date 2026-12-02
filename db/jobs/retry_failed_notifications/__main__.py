@@ -1,6 +1,7 @@
-"""Entry point:  python -m db.jobs.retry_failed_notifications"""
+from __future__ import annotations
 
+from db.jobs._runtime import cli_entry
 from db.jobs.retry_failed_notifications.command import main
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    cli_entry(main, source="retry_failed_notifications")

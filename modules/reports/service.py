@@ -2988,6 +2988,17 @@ class ReportsService:
         async def _run_refresh() -> None:
             try:
                 await self._refresh_user_blood_parameters(user_id=user_id)
+            except Exception as exc:
+                from modules.notifications.emergency import raise_emergency
+
+                await raise_emergency(
+                    title="Blood parameters refresh failed",
+                    source="reports.user_blood_parameters_refresh",
+                    summary=str(exc),
+                    severity="high",
+                    exc=exc,
+                    reference=str(user_id),
+                )
             finally:
                 _blood_parameter_refresh_in_progress.discard(user_id)
 

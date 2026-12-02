@@ -86,6 +86,10 @@ async def _get_eligible_participants(
         .where(AssessmentInstance.metsights_record_id != "")
         .where(AssessmentPackage.assessment_type_code == _FITPRINT_TYPE_CODE)
     )
+    from modules.bookings.booking_fulfillment import lab_booking_ready_sql_filter
+    from modules.engagements.participant_eligibility import paid_participant_sql_filter
+
+    query = query.where(paid_participant_sql_filter()).where(lab_booking_ready_sql_filter())
     if not all_engagements:
         query = query.where(Engagement.status == "running")
     result = await db.execute(query)

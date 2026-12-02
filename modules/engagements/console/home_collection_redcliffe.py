@@ -337,6 +337,17 @@ async def create_booking(
             response_payload=exc.body if isinstance(exc.body, dict) else None,
             error_message=str(exc),
         )
+        from modules.notifications.emergency import emit_auto_booking_failed
+
+        await emit_auto_booking_failed(
+            db,
+            engagement_id=engagement_id,
+            user_id=user_id,
+            provider="redcliffe",
+            package_name=(getattr(pkg, "package_name", None) or ""),
+            exc_or_message=str(exc),
+            provider_response_summary=str(exc),
+        )
         raise AppError(
             status_code=422,
             error_code="REDCLIFFE_BOOKING_FAILED",
@@ -347,6 +358,17 @@ async def create_booking(
             sync_log_id=log_id,
             status="failed",
             error_message=str(exc),
+        )
+        from modules.notifications.emergency import emit_auto_booking_failed
+
+        await emit_auto_booking_failed(
+            db,
+            engagement_id=engagement_id,
+            user_id=user_id,
+            provider="redcliffe",
+            package_name=(getattr(pkg, "package_name", None) or ""),
+            exc_or_message=str(exc),
+            provider_response_summary=str(exc),
         )
         raise AppError(status_code=502, error_code="REDCLIFFE_BOOKING_FAILED", message=str(exc)) from exc
 

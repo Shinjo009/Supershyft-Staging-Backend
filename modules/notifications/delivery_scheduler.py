@@ -94,9 +94,18 @@ async def _run_delivery_in_fresh_session(
         try:
             await fn(db)
             await db.commit()
-        except Exception:
+        except Exception as exc:
             await db.rollback()
             logger.exception("Background notification delivery failed")
+            from modules.notifications.emergency import raise_emergency
+
+            await raise_emergency(
+                title="Background notification delivery failed",
+                source="notifications.background_delivery",
+                summary=str(exc),
+                severity="high",
+                exc=exc,
+            )
 
 
 def get_delivery_scheduler() -> DeliveryScheduler:

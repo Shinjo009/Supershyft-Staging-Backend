@@ -91,7 +91,15 @@ async def book_bio_ai_batch(
         engagement_type_code="bio_ai",
         engagements_service=engagements_service,
     )
+    schedule_ctx = result.pop("_schedule_fulfillment", None)
     await db.commit()
+    if schedule_ctx:
+        from modules.bookings.booking_fulfillment_job import schedule_post_payment_booking_fulfillment
+        from modules.notifications.delivery_scheduler import get_delivery_scheduler
+
+        await schedule_post_payment_booking_fulfillment(db=db, **schedule_ctx)
+        if not get_delivery_scheduler().defer_enabled:
+            await db.commit()
     return success_response(result)
 
 
@@ -165,7 +173,15 @@ async def book_blood_test_batch(
         engagement_type_code="blood_test",
         engagements_service=engagements_service,
     )
+    schedule_ctx = result.pop("_schedule_fulfillment", None)
     await db.commit()
+    if schedule_ctx:
+        from modules.bookings.booking_fulfillment_job import schedule_post_payment_booking_fulfillment
+        from modules.notifications.delivery_scheduler import get_delivery_scheduler
+
+        await schedule_post_payment_booking_fulfillment(db=db, **schedule_ctx)
+        if not get_delivery_scheduler().defer_enabled:
+            await db.commit()
     return success_response(result)
 
 
@@ -275,10 +291,17 @@ async def check_service_availability(
         for m in payload.members
     ]
     result = await booking_service.check_service_availability(
-        db, members=members, engagements_service=engagements_service,
+        db,
+        members=members,
+        engagements_service=engagements_service,
         booked_by_user_id=current_user.user_id,
+        engagement_type_code=payload.engagement_type_code,
     )
     await db.commit()
+    from modules.notifications.delivery_scheduler import get_delivery_scheduler
+
+    if not get_delivery_scheduler().defer_enabled:
+        await db.commit()
     return success_response({"members": result})
 
 

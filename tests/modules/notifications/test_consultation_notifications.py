@@ -399,7 +399,7 @@ async def test_consultation_notifications_skips_scheduled_engagement(test_db_ses
 
 
 @pytest.mark.asyncio
-async def test_consultation_notifications_sends_when_unpaid(test_db_session, monkeypatch):
+async def test_consultation_notifications_skips_when_unpaid(test_db_session, monkeypatch):
     await _seed_dependencies(test_db_session)
     await _insert_engagement(
         test_db_session,
@@ -426,9 +426,9 @@ async def test_consultation_notifications_sends_when_unpaid(test_db_session, mon
     )
     await test_db_session.commit()
 
-    assert result["matched"] == 1
-    assert result["sent"] == 1
-    assert len(deliver_calls) == 2
+    assert result["matched"] == 0
+    assert result["sent"] == 0
+    assert len(deliver_calls) == 0
 
 
 @pytest.mark.asyncio

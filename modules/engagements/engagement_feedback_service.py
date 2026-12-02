@@ -121,6 +121,9 @@ class EngagementFeedbackService:
                 error_code="PARTICIPANT_NOT_FOUND",
                 message="Participant does not exist",
             )
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
         existing = await self._feedback_repository.get_by_participant_id(
             db,
             engagement_participant_id=participant.engagement_participant_id,

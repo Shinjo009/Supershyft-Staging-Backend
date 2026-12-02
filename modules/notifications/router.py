@@ -307,6 +307,7 @@ async def list_template_variable_fields(
     _ = employee
     from modules.notifications.events_catalog import get_event, variable_groups as event_variable_groups
     from modules.notifications.variable_catalog import (
+        variable_field_meta_for_paths,
         variable_fields_for_recipient,
         variable_groups_for_recipient,
     )
@@ -317,12 +318,14 @@ async def list_template_variable_fields(
 
         raise AppError(status_code=404, error_code="NOT_FOUND", message="Unknown event")
     groups = event_variable_groups(event_code)
+    fields = variable_fields_for_recipient(groups, recipient_type)
     return success_response(
         {
             "event_code": event_code,
             "recipient_type": (recipient_type or "").strip() or None,
             "variable_groups": variable_groups_for_recipient(groups, recipient_type),
-            "variable_fields": variable_fields_for_recipient(groups, recipient_type),
+            "variable_fields": fields,
+            "variable_field_meta": variable_field_meta_for_paths(fields),
         }
     )
 

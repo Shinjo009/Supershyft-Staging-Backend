@@ -30,12 +30,22 @@ class CheckServiceabilityMember(BaseModel):
 
 class CheckServiceabilityRequest(BaseModel):
     members: list[CheckServiceabilityMember] = Field(..., min_length=1, max_length=10)
+    engagement_type_code: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def unique_member_user_ids(self) -> "CheckServiceabilityRequest":
         ids = [m.user_id for m in self.members]
         if len(ids) != len(set(ids)):
             raise ValueError("Duplicate user_id in members")
+        return self
+
+    @model_validator(mode="after")
+    def normalize_engagement_type_code(self) -> "CheckServiceabilityRequest":
+        if self.engagement_type_code is not None:
+            code = self.engagement_type_code.strip().lower()
+            self.engagement_type_code = code or None
+            if self.engagement_type_code and self.engagement_type_code not in ("bio_ai", "blood_test"):
+                raise ValueError("engagement_type_code must be bio_ai or blood_test")
         return self
 
 

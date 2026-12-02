@@ -22,8 +22,16 @@ from modules.notifications.payload_contact_catalog import (
     allows_payload_recipient,
     payload_contact_fields_for_event,
 )
-from modules.notifications.variable_catalog import RECIPIENT_PAYLOAD_HINTS, fields_for_groups
-from modules.notifications.binding_schemas import CatalogEventResponse, PayloadContactFieldResponse
+from modules.notifications.variable_catalog import (
+    RECIPIENT_PAYLOAD_HINTS,
+    fields_for_groups,
+    variable_field_meta_for_paths,
+)
+from modules.notifications.binding_schemas import (
+    CatalogEventResponse,
+    PayloadContactFieldResponse,
+    VariableFieldMetaResponse,
+)
 
 
 class NotificationBindingsService:
@@ -38,6 +46,10 @@ class NotificationBindingsService:
                 status=e.status,
                 variable_groups=list(e.variable_groups),
                 variable_fields=fields_for_groups(e.variable_groups),
+                variable_field_meta=[
+                    VariableFieldMetaResponse.model_validate(row)
+                    for row in variable_field_meta_for_paths(fields_for_groups(e.variable_groups))
+                ],
                 default_recipients=list(e.default_recipients),
                 trigger_notes=e.trigger_notes,
                 legacy_event_code=e.legacy_event_code,

@@ -50,6 +50,12 @@ class NotificationBindingResponse(BaseModel):
     emit_condition: dict | None = None
 
 
+class VariableFieldMetaResponse(BaseModel):
+    path: str
+    label: str
+    description: str = ""
+
+
 class PayloadContactFieldResponse(BaseModel):
     path: str
     label: str
@@ -65,6 +71,7 @@ class CatalogEventResponse(BaseModel):
     status: str
     variable_groups: list[str]
     variable_fields: list[str] = Field(default_factory=list)
+    variable_field_meta: list[VariableFieldMetaResponse] = Field(default_factory=list)
     default_recipients: list[str]
     trigger_notes: str
     legacy_event_code: str | None = None

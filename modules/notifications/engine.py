@@ -6,10 +6,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.engagement_notifications.service_config import (
-    extract_service_keys,
-    get_external_link_for_service,
-)
+from modules.engagement_notifications.service_config import extract_service_keys, get_external_link_for_service
 from modules.notifications.binding_resolver import BindingResolver
 from modules.notifications.deliverable_contact import is_deliverable_email
 from modules.notifications.events_catalog import get_event, map_legacy_event_code
@@ -59,6 +56,14 @@ class NotificationEngine:
         if recipient_types:
             allowed = set(recipient_types)
             bindings = [b for b in bindings if b.recipient_type in allowed]
+
+        if not bindings:
+            logger.warning(
+                "Notification emit: no bindings configured for event_code=%s engagement_id=%s",
+                canonical_code,
+                engagement_id,
+            )
+            return []
 
         notification_ids: list[int] = []
         participant_details = context.get("participant_details")

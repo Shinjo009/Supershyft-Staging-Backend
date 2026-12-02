@@ -523,6 +523,18 @@ class AssessmentsService:
         if current_status != "active":
             raise AppError(status_code=422, error_code="INVALID_STATE", message="Assessment is not active")
 
+        if instance.engagement_id is not None:
+            from modules.engagements.repository import EngagementsRepository
+            from modules.engagements.participant_eligibility import ensure_participant_paid
+
+            participant = await EngagementsRepository().get_participant_for_user_engagement(
+                db,
+                user_id=int(user_id),
+                engagement_id=int(instance.engagement_id),
+            )
+            if participant is not None:
+                ensure_participant_paid(participant)
+
         if metsights_sync is not None:
             await metsights_sync.push_questionnaire_to_metsights_for_submit(
                 db,

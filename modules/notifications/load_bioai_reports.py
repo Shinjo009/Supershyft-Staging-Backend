@@ -281,9 +281,14 @@ async def _get_eligible_participants(
         if not user_ids:
             return []
         query = query.where(EngagementParticipant.user_id.in_(user_ids))
+    from modules.bookings.booking_fulfillment import lab_booking_ready_sql_filter
+    from modules.engagements.participant_eligibility import paid_participant_sql_filter
+
     query = (
         query.where(AssessmentInstance.metsights_record_id.isnot(None))
         .where(AssessmentInstance.metsights_record_id != "")
+        .where(paid_participant_sql_filter())
+        .where(lab_booking_ready_sql_filter())
     )
     result = await db.execute(query)
     return result.all()

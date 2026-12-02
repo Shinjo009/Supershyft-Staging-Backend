@@ -2887,6 +2887,17 @@ class UsersService:
                 onboarding_defaults, resolved_consultations
             ),
         )
+        from modules.engagements.enums import EngagementPaymentType
+
+        if engagement.payment_type != EngagementPaymentType.paid_by_patient:
+            logger.warning(
+                "public_onboard forcing paid_by_patient (was %s) for user_id=%s",
+                engagement.payment_type,
+                user.user_id,
+            )
+            engagement.payment_type = EngagementPaymentType.paid_by_patient
+            db.add(engagement)
+            await db.flush()
 
         consultations = _validate_requested_consultations(
             payload.consultations,
@@ -2907,7 +2918,8 @@ class UsersService:
             participants_employee_id=payload.participants_employee_id,
             participant_department=payload.participant_department,
             participant_blood_group=payload.participant_blood_group,
-            consultations=consultations
+            consultations=consultations,
+            paid=False,
         )
         if is_home_blood_collection(engagement):
             if onboard_payload_has_address(payload):
@@ -2917,19 +2929,20 @@ class UsersService:
         db.add(time_slot)
         await db.flush()
 
-        if self._assessments_service is None:
-            raise RuntimeError("Assessments service is required")
-        assessment_instance = await self._assessments_service.ensure_instance_assigned(
-            db,
-            user_id=user.user_id,
-            engagement_id=engagement.engagement_id,
-            package_id=engagement.assessment_package_id,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            endpoint=endpoint,
-        )
+        assessment_instance = None
+        if bool(time_slot.paid):
+            if self._assessments_service is None:
+                raise RuntimeError("Assessments service is required")
+            assessment_instance = await self._engagements_service.ensure_assessment_instances_for_participant(
+                db,
+                engagement=engagement,
+                user_id=user.user_id,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                endpoint=endpoint,
+            )
 
-        if payload.questionnaire and self._questionnaire_service is not None:
+        if payload.questionnaire and self._questionnaire_service is not None and assessment_instance is not None:
             questionnaire_payload: dict[str, list[dict]] = {}
             for category_key, category_payload in payload.questionnaire.items():
                 questionnaire_payload[category_key] = [

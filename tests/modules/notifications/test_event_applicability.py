@@ -95,3 +95,17 @@ def test_payments_completed_not_on_paid_by_group_camp():
         }
     )
     assert not engagement_notification_applicable("payments.completed", profile)
+
+
+def test_platform_emergency_events_not_on_engagement_wizard():
+    profile = profile_from_mapping(
+        {
+            "engagement_kind": "blood_test",
+            "blood_collection_type": "home_collection",
+            "auto_booking": True,
+        }
+    )
+    assert not engagement_notification_applicable("system.emergency", profile)
+    assert not engagement_notification_applicable("system.auto_booking_failed", profile)
+    assert not show_on_engagement_wizard("system.emergency")
+    assert not show_on_engagement_wizard("system.auto_booking_failed")

@@ -22,6 +22,7 @@ VARIABLE_GROUP_FIELDS: dict[str, tuple[str, ...]] = {
         "staff.email",
     ),
     "participant": (
+        "participant.user_id",
         "participant.name",
         "participant.first_name",
         "participant.last_name",
@@ -44,8 +45,19 @@ VARIABLE_GROUP_FIELDS: dict[str, tuple[str, ...]] = {
     "booking": (
         "booking.booking_id",
         "booking.vendor_booking_id",
+        "booking.provider",
+        "booking.package_name",
         "booking.collection_date",
         "booking.collection_time",
+        "booking.slot_id",
+        "booking.attempt_number",
+        "booking.payment_id",
+        "booking.order_id",
+        "booking.amount",
+        "booking.booking_status",
+        "booking.failed_at",
+        "booking.failed_date",
+        "booking.failed_time",
     ),
     "consultation": (
         "consultation.expert_type",
@@ -75,7 +87,30 @@ VARIABLE_GROUP_FIELDS: dict[str, tuple[str, ...]] = {
         "phlebo.tracking_url",
         "phlebo.eta_in_minutes",
     ),
-    "error": ("error.error_message", "error.api_path"),
+    "error": (
+        "error.error_type",
+        "error.error_message",
+        "error.api_path",
+        "error.traceback_summary",
+    ),
+    "emergency": (
+        "emergency.title",
+        "emergency.severity",
+        "emergency.source",
+        "emergency.summary",
+        "emergency.occurred_at",
+        "emergency.occurred_date",
+        "emergency.occurred_time",
+        "emergency.environment",
+        "emergency.action_needed",
+        "emergency.reference",
+    ),
+    "provider": (
+        "provider.name",
+        "provider.operation",
+        "provider.status_code",
+        "provider.response_summary",
+    ),
     "server": (
         "server.hostname",
         "server.cpu_usage",
@@ -85,6 +120,81 @@ VARIABLE_GROUP_FIELDS: dict[str, tuple[str, ...]] = {
         "server.cores",
     ),
 }
+
+# Human-readable labels for admin wizards (additive metadata).
+VARIABLE_FIELD_META: dict[str, dict[str, str]] = {
+    "emergency.title": {
+        "label": "Headline",
+        "description": "Short headline, e.g. Provider booking failed",
+    },
+    "emergency.severity": {
+        "label": "Severity",
+        "description": "How serious it is: critical, high, or medium",
+    },
+    "emergency.source": {
+        "label": "Source",
+        "description": "Module or job name where the failure occurred",
+    },
+    "emergency.summary": {
+        "label": "Summary",
+        "description": "One sentence describing what went wrong",
+    },
+    "emergency.occurred_at": {"label": "Occurred at", "description": "ISO timestamp (IST)"},
+    "emergency.occurred_date": {"label": "Occurred date", "description": "Date in IST"},
+    "emergency.occurred_time": {"label": "Occurred time", "description": "Time in IST"},
+    "emergency.environment": {
+        "label": "Environment",
+        "description": "staging or production",
+    },
+    "emergency.action_needed": {
+        "label": "Action needed",
+        "description": "One line telling staff what to check",
+    },
+    "emergency.reference": {
+        "label": "Reference",
+        "description": "Request id, job id, or log search key",
+    },
+    "error.error_type": {"label": "Error type", "description": "Exception class name"},
+    "error.error_message": {"label": "Error message", "description": "Truncated error message (no secrets)"},
+    "error.api_path": {"label": "API path", "description": "HTTP path when applicable"},
+    "error.traceback_summary": {
+        "label": "Traceback summary",
+        "description": "Last 3 stack frames, truncated",
+    },
+    "provider.name": {"label": "Provider", "description": "Diagnostic or partner name"},
+    "provider.operation": {"label": "Operation", "description": "What we were doing with the provider"},
+    "provider.status_code": {"label": "Status code", "description": "HTTP or partner status code"},
+    "provider.response_summary": {
+        "label": "Response summary",
+        "description": "Truncated provider response",
+    },
+    "booking.provider": {"label": "Booking provider", "description": "Diagnostic provider for this booking"},
+    "booking.package_name": {"label": "Package name", "description": "Diagnostic package display name"},
+    "booking.slot_id": {"label": "Slot id", "description": "Partner slot identifier"},
+    "booking.attempt_number": {"label": "Attempt", "description": "Fulfillment or booking attempt count"},
+    "booking.payment_id": {"label": "Payment id", "description": "Razorpay or internal payment id"},
+    "booking.order_id": {"label": "Order id", "description": "Razorpay order id"},
+    "booking.amount": {"label": "Amount", "description": "Paid amount when known"},
+    "booking.booking_status": {
+        "label": "Booking status",
+        "description": "processing, failed, or confirmed",
+    },
+    "booking.failed_at": {"label": "Failed at", "description": "ISO timestamp when booking failed"},
+    "booking.failed_date": {"label": "Failed date", "description": "Date of failure (IST)"},
+    "booking.failed_time": {"label": "Failed time", "description": "Time of failure (IST)"},
+    "participant.user_id": {"label": "User id", "description": "Participant user id"},
+}
+
+
+def variable_field_meta_for_paths(paths: list[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for path in paths:
+        meta = VARIABLE_FIELD_META.get(path)
+        if meta:
+            out.append({"path": path, "label": meta["label"], "description": meta["description"]})
+        else:
+            out.append({"path": path, "label": path, "description": ""})
+    return out
 
 
 def fields_for_groups(groups: tuple[str, ...] | list[str]) -> list[str]:

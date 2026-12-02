@@ -10,15 +10,15 @@ from modules.notifications.events_catalog import (
 )
 
 
-def test_events_catalog_has_33_events():
-    assert len(EVENTS) == 33
-    assert len(list_events()) == 33
-    assert len(list_events(status="current")) == 22
-    assert len(list_events(status="add")) == 11
+def test_events_catalog_has_34_events():
+    assert len(EVENTS) == 34
+    assert len(list_events()) == 34
+    assert len(list_events(status="current")) == 24
+    assert len(list_events(status="add")) == 10
 
 
 def test_current_event_codes_count():
-    assert len(current_event_codes()) == 22
+    assert len(current_event_codes()) == 24
 
 
 def test_payments_completed_is_http_trigger():

@@ -358,7 +358,7 @@ async def _bind_pretest_multichannel_slots(
 
 
 @pytest.mark.asyncio
-async def test_pretest_reminder_list_includes_unpaid_participant(test_db_session):
+async def test_pretest_reminder_list_excludes_unpaid_participant(test_db_session):
     await _seed_dependencies(test_db_session)
     await _insert_engagement(
         test_db_session,
@@ -386,7 +386,7 @@ async def test_pretest_reminder_list_includes_unpaid_participant(test_db_session
         test_db_session,
         collection_date=date.fromisoformat(collection_date),
     )
-    assert any(p.user_id == 96121 and p.engagement_id == 9612 for p in listed)
+    assert not any(p.user_id == 96121 and p.engagement_id == 9612 for p in listed)
 
 
 @pytest.mark.asyncio

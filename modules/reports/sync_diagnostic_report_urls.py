@@ -109,6 +109,10 @@ async def _get_eligible_participants(
         .where(curr_pbb.c.booking_id.isnot(None))
         .where(func.trim(curr_pbb.c.booking_id) != "")
     )
+    from modules.bookings.booking_fulfillment import lab_booking_ready_sql_filter
+    from modules.engagements.participant_eligibility import paid_participant_sql_filter
+
+    query = query.where(paid_participant_sql_filter()).where(lab_booking_ready_sql_filter())
     if engagement_id is not None:
         query = query.where(Engagement.engagement_id == engagement_id)
     result = await db.execute(query)

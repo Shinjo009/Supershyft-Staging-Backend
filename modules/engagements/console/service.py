@@ -200,6 +200,15 @@ class ConsoleService:
         """Ensure journey-visible assessment rows exist for an enrolled console participant."""
         if self._assessments_service is None:
             return
+        participant = await self._repository.get_participant_for_user_engagement(
+            db,
+            user_id=user_id,
+            engagement_id=int(engagement.engagement_id),
+        )
+        if participant is not None:
+            from modules.engagements.participant_eligibility import ensure_participant_paid
+
+            ensure_participant_paid(participant)
         package_id = engagement.assessment_package_id
         if package_id is not None:
             await self._assessments_service.ensure_instance_assigned(
@@ -1228,13 +1237,16 @@ class ConsoleService:
         assessment_instance_id: int,
         category_id: int,
     ) -> dict:
-        await self._ensure_console_participant_access(
+        participant = await self._ensure_console_participant_access(
             db,
             employee=employee,
             partner=partner,
             engagement_id=engagement_id,
             user_id=user_id,
         )
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
         await self._ensure_console_participant_instance(
             db,
             user_id=user_id,
@@ -1265,13 +1277,16 @@ class ConsoleService:
         user_agent: str,
         endpoint: str,
     ) -> None:
-        await self._ensure_console_participant_access(
+        participant = await self._ensure_console_participant_access(
             db,
             employee=employee,
             partner=partner,
             engagement_id=engagement_id,
             user_id=user_id,
         )
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
         await self._ensure_console_write_access(db, engagement_id=engagement_id)
         await self._ensure_console_participant_instance(
             db,
@@ -1303,13 +1318,16 @@ class ConsoleService:
         category: str,
         category_of: str,
     ) -> dict:
-        await self._ensure_console_participant_access(
+        participant = await self._ensure_console_participant_access(
             db,
             employee=employee,
             partner=partner,
             engagement_id=engagement_id,
             user_id=user_id,
         )
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
         await self._ensure_console_write_access(db, engagement_id=engagement_id)
         await self._ensure_console_participant_instance(
             db,
@@ -1744,6 +1762,10 @@ class ConsoleService:
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
 
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
+
         pkg = await self._load_home_collection_package_for_engagement(db, engagement, user_id=user_id)
 
         if is_orange_health(pkg):
@@ -1858,6 +1880,11 @@ class ConsoleService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
+
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
+
         from modules.engagements.blood_bookings_access import (
             current_booking_id,
             get_current_row,
@@ -2023,6 +2050,18 @@ class ConsoleService:
                     status="failed", response_payload=booking_response,
                     error_message=booking_response.get("message"),
                 )
+                from modules.notifications.emergency import emit_auto_booking_failed
+
+                fail_msg = booking_response.get("message") or "Healthians booking failed"
+                await emit_auto_booking_failed(
+                    db,
+                    engagement_id=engagement_id,
+                    user_id=user_id,
+                    provider=(getattr(pkg, "diagnostic_provider", None) or "healthians"),
+                    package_name=(getattr(pkg, "package_name", None) or ""),
+                    exc_or_message=fail_msg,
+                    provider_response_summary=str(fail_msg),
+                )
                 raise AppError(
                     status_code=422,
                     error_code="HEALTHIANS_BOOKING_FAILED",
@@ -2102,6 +2141,10 @@ class ConsoleService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
+
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
 
         result = await booking_service.reschedule_home_collection_participant_booking(
             db,

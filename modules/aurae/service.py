@@ -94,6 +94,10 @@ class AuraeService:
                 message="Engagement participant not found for this assessment",
             )
 
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
+
         existing_link = (participant.face_scan_link or "").strip()
         if existing_link:
             return {"link": existing_link}

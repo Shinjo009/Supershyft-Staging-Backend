@@ -542,8 +542,12 @@ EVENT_CATALOG_META: dict[str, dict[str, Any]] = {
         "applicability": EngagementApplicability(platform_only=True),
     },
     "system.auto_booking_failed": {
-        "groups": ("Home blood booking",),
-        "applicability": _eng(kinds=_BLOOD_KINDS, blood="home_collection", auto="true"),
+        "groups": ("Platform",),
+        "applicability": EngagementApplicability(platform_only=True),
+    },
+    "system.emergency": {
+        "groups": ("Platform",),
+        "applicability": EngagementApplicability(platform_only=True),
     },
     "system.error": {
         "groups": ("Platform",),

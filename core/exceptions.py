@@ -183,6 +183,26 @@ def add_exception_handlers(app: FastAPI) -> None:
             message=str(exc) or "An unexpected error occurred",
             exc=exc,
         )
+        try:
+            from modules.notifications.delivery_scheduler import get_delivery_scheduler
+            from modules.notifications.emergency import raise_emergency
+
+            scheduler = get_delivery_scheduler()
+
+            async def _alert(session):
+                await raise_emergency(
+                    title="Unhandled API error",
+                    source="fastapi.unhandled",
+                    summary=str(exc) or "An unexpected error occurred",
+                    severity="critical",
+                    exc=exc,
+                    api_path=_request_label(request),
+                    db=session,
+                )
+
+            await scheduler.invoke(_alert)
+        except Exception:
+            logger.exception("Failed to schedule system.emergency for unhandled error")
         return JSONResponse(
             status_code=500,
             content={

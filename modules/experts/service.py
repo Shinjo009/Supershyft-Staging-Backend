@@ -926,6 +926,10 @@ class ExpertAvailabilityService:
         if participant is None:
             raise AppError(status_code=404, error_code="NOT_FOUND", message="Participant not found")
 
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
+
         booking = await self._consultation_bookings.get_by_participant_and_type(
             db,
             participant.engagement_participant_id,
@@ -1081,6 +1085,10 @@ class ExpertAvailabilityService:
         participant = result.scalar_one_or_none()
         if participant is None:
             raise AppError(status_code=404, error_code="NOT_FOUND", message="Participant not found")
+
+        from modules.engagements.participant_eligibility import ensure_participant_paid
+
+        ensure_participant_paid(participant)
 
         booking = await self._consultation_bookings.get_by_participant_and_type(
             db,
