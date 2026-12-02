@@ -57,6 +57,10 @@ def center_confirm_booking_api_url() -> str:
     return f"{_base_url()}/api/external/v2/center-confirm-booking/"
 
 
+def center_update_booking_api_url() -> str:
+    return f"{_base_url()}/api/external/v2/center-update-booking/"
+
+
 def _coord(value: float) -> float:
     return round(float(value), 6)
 
@@ -247,3 +251,9 @@ async def center_confirm_booking(*, booking_id: int | str, is_confirmed: bool = 
             body=data,
         )
     return data
+
+
+async def center_update_booking(payload: dict[str, Any]) -> dict[str, Any]:
+    """POST cancel or reschedule on a confirmed permanent booking."""
+    url = center_update_booking_api_url()
+    return await _request_json(method="POST", url=url, json_body=payload)

@@ -47,7 +47,19 @@ from modules.diagnostics.orange_health.sync_log import (
     persist_orange_health_sync_log_isolated,
 )
 from modules.diagnostics.orange_health.sync_log_payload import build_orange_health_sync_request_payload
-from modules.diagnostics.redcliffe.booking_helpers import is_redcliffe
+from modules.diagnostics.redcliffe import client as redcliffe_client
+from modules.diagnostics.redcliffe.booking_helpers import (
+    build_redcliffe_cancel_payload,
+    build_redcliffe_reschedule_payload,
+    is_redcliffe,
+    is_redcliffe_update_success,
+    parse_redcliffe_slot_time,
+)
+from modules.diagnostics.redcliffe.client import RedcliffeApiError, center_update_booking_api_url
+from modules.diagnostics.redcliffe.sync_log import (
+    finalize_redcliffe_sync_log_isolated,
+    persist_redcliffe_sync_log_isolated,
+)
 from modules.engagements.blood_bookings_access import (
     apply_schedule,
     current_booking_id,
@@ -2419,6 +2431,128 @@ async def cancel_orange_participant_booking(
     }
 
 
+def _redcliffe_update_ack_message(resp: dict[str, Any], *, fallback: str) -> str:
+    msg = resp.get("message")
+    if isinstance(msg, str) and msg.strip():
+        return msg.strip()
+    return fallback
+
+
+async def cancel_redcliffe_participant_booking(
+    db: AsyncSession,
+    *,
+    participant: EngagementParticipant,
+    engagement: Engagement,
+    remarks: str,
+    repository: EngagementsRepository,
+) -> dict[str, Any]:
+    """Cancel a Redcliffe home-collection booking and clear local booking fields."""
+    blood_repo = BloodBookingsRepository()
+    current = await blood_repo.get_current_collection(
+        db, engagement_participant_id=participant.engagement_participant_id
+    )
+    if current is None:
+        raise AppError(
+            status_code=422,
+            error_code="NO_BOOKING",
+            message="No Redcliffe booking exists for this participant",
+        )
+    booking_id = (current.booking_id or "").strip()
+    if not booking_id:
+        raise AppError(
+            status_code=422,
+            error_code="NO_BOOKING",
+            message="No Redcliffe booking exists for this participant",
+        )
+
+    pkg = await _get_diagnostic_package_for_user_engagement(
+        db, engagement=engagement, user_id=participant.user_id
+    )
+    if not _is_redcliffe(pkg):
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_DIAGNOSTIC_PROVIDER",
+            message="Diagnostic provider is not Redcliffe",
+        )
+
+    partner_body = build_redcliffe_cancel_payload(booking_id=booking_id, remark=remarks)
+    api_url = center_update_booking_api_url()
+
+    await release_request_transaction(db)
+
+    sync_log_id = await persist_redcliffe_sync_log_isolated(
+        engagement_id=engagement.engagement_id,
+        user_id=participant.user_id,
+        api_url=api_url,
+        request_payload=partner_body,
+        status="pending",
+    )
+    try:
+        resp = await redcliffe_client.center_update_booking(partner_body)
+    except RedcliffeApiError as exc:
+        logger.exception(
+            "Redcliffe cancel failed for participant %s",
+            participant.engagement_participant_id,
+        )
+        await finalize_redcliffe_sync_log_isolated(
+            sync_log_id=sync_log_id,
+            status="failed",
+            response_payload=exc.body if isinstance(exc.body, dict) else None,
+            error_message=str(exc),
+        )
+        status_code = 422 if exc.status_code in (400, 422) else 502
+        raise AppError(
+            status_code=status_code,
+            error_code="REDCLIFFE_CANCEL_FAILED",
+            message=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception(
+            "Redcliffe cancel failed for participant %s",
+            participant.engagement_participant_id,
+        )
+        await finalize_redcliffe_sync_log_isolated(
+            sync_log_id=sync_log_id,
+            status="failed",
+            error_message=str(exc),
+        )
+        raise AppError(
+            status_code=502,
+            error_code="REDCLIFFE_CANCEL_FAILED",
+            message=str(exc),
+        ) from exc
+
+    if not is_redcliffe_update_success(resp, expected_status="cancelled"):
+        await finalize_redcliffe_sync_log_isolated(
+            sync_log_id=sync_log_id,
+            status="failed",
+            response_payload=resp,
+            error_message=_redcliffe_update_ack_message(resp, fallback="Booking cancellation failed"),
+        )
+        raise AppError(
+            status_code=422,
+            error_code="REDCLIFFE_CANCEL_FAILED",
+            message=_redcliffe_update_ack_message(resp, fallback="Booking cancellation failed"),
+        )
+
+    await finalize_redcliffe_sync_log_isolated(
+        sync_log_id=sync_log_id,
+        status="success",
+        response_payload=resp,
+    )
+
+    await repository.clear_participant_redcliffe_booking(
+        db,
+        engagement_participant_id=participant.engagement_participant_id,
+    )
+
+    return {
+        "status": True,
+        "message": _redcliffe_update_ack_message(resp, fallback="Booking is cancelled"),
+        "booking_id": booking_id,
+    }
+
+
 async def cancel_participant_booking_by_provider(
     db: AsyncSession,
     *,
@@ -2441,10 +2575,12 @@ async def cancel_participant_booking_by_provider(
             repository=repository,
         )
     if _is_redcliffe(pkg):
-        raise AppError(
-            status_code=422,
-            error_code="UNSUPPORTED_PROVIDER",
-            message="Cancel and reschedule are not supported for Redcliffe bookings yet",
+        return await cancel_redcliffe_participant_booking(
+            db,
+            participant=participant,
+            engagement=engagement,
+            remarks=remarks,
+            repository=repository,
         )
     return await cancel_healthians_participant_booking(
         db,
@@ -2819,6 +2955,170 @@ async def reschedule_orange_participant_booking(
     }
 
 
+async def reschedule_redcliffe_participant_booking(
+    db: AsyncSession,
+    *,
+    participant: EngagementParticipant,
+    engagement: Engagement,
+    blood_collection_date: date,
+    blood_collection_time_slot_id: str,
+    blood_collection_time_slot: str,
+    reschedule_reason: str,
+) -> dict[str, Any]:
+    """Reschedule a Redcliffe home-collection booking and update local participant fields."""
+    blood_repo = BloodBookingsRepository()
+    current = await blood_repo.get_current_collection(
+        db, engagement_participant_id=participant.engagement_participant_id
+    )
+    if current is None:
+        raise AppError(
+            status_code=422,
+            error_code="NO_BOOKING",
+            message="No Redcliffe booking exists for this participant",
+        )
+    booking_id = (current.booking_id or "").strip()
+    if not booking_id:
+        raise AppError(
+            status_code=422,
+            error_code="NO_BOOKING",
+            message="No Redcliffe booking exists for this participant",
+        )
+
+    slot_id = (blood_collection_time_slot_id or "").strip()
+    if not slot_id:
+        raise AppError(
+            status_code=422,
+            error_code="SLOT_NOT_LOCKED",
+            message="Blood collection slot has not been locked",
+        )
+
+    locked_id = (current.collection_time_slot_id or "").strip()
+    if not locked_id:
+        raise AppError(
+            status_code=422,
+            error_code="SLOT_NOT_LOCKED",
+            message="Blood collection slot has not been locked",
+        )
+    if locked_id != slot_id:
+        raise AppError(
+            status_code=422,
+            error_code="SLOT_MISMATCH",
+            message="Locked slot does not match the requested slot",
+        )
+
+    if engagement.blood_collection_type != BloodCollectionType.home_collection:
+        raise AppError(
+            status_code=422,
+            error_code="NOT_HOME_COLLECTION",
+            message="Reschedule is only allowed for home collection engagements",
+        )
+
+    pkg = await _get_diagnostic_package_for_user_engagement(
+        db, engagement=engagement, user_id=participant.user_id
+    )
+    if not _is_redcliffe(pkg):
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_DIAGNOSTIC_PROVIDER",
+            message="Diagnostic provider is not Redcliffe",
+        )
+
+    try:
+        slot_start_time = parse_redcliffe_slot_time(blood_collection_time_slot)
+    except ValueError as exc:
+        raise AppError(status_code=422, error_code="INVALID_SLOT_TIME", message=str(exc)) from exc
+
+    partner_body = build_redcliffe_reschedule_payload(
+        booking_id=booking_id,
+        remark=reschedule_reason,
+        collection_date=blood_collection_date,
+        collection_slot_id=slot_id,
+    )
+    api_url = center_update_booking_api_url()
+
+    await release_request_transaction(db)
+
+    sync_log_id = await persist_redcliffe_sync_log_isolated(
+        engagement_id=engagement.engagement_id,
+        user_id=participant.user_id,
+        api_url=api_url,
+        request_payload=partner_body,
+        status="pending",
+    )
+    try:
+        resp = await redcliffe_client.center_update_booking(partner_body)
+    except RedcliffeApiError as exc:
+        logger.exception(
+            "Redcliffe reschedule failed for participant %s",
+            participant.engagement_participant_id,
+        )
+        await finalize_redcliffe_sync_log_isolated(
+            sync_log_id=sync_log_id,
+            status="failed",
+            response_payload=exc.body if isinstance(exc.body, dict) else None,
+            error_message=str(exc),
+        )
+        status_code = 422 if exc.status_code in (400, 422) else 502
+        raise AppError(
+            status_code=status_code,
+            error_code="REDCLIFFE_RESCHEDULE_FAILED",
+            message=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception(
+            "Redcliffe reschedule failed for participant %s",
+            participant.engagement_participant_id,
+        )
+        await finalize_redcliffe_sync_log_isolated(
+            sync_log_id=sync_log_id,
+            status="failed",
+            error_message=str(exc),
+        )
+        raise AppError(
+            status_code=502,
+            error_code="REDCLIFFE_RESCHEDULE_FAILED",
+            message=str(exc),
+        ) from exc
+
+    if not is_redcliffe_update_success(resp, expected_status="rescheduled"):
+        await finalize_redcliffe_sync_log_isolated(
+            sync_log_id=sync_log_id,
+            status="failed",
+            response_payload=resp,
+            error_message=_redcliffe_update_ack_message(resp, fallback="Booking reschedule failed"),
+        )
+        raise AppError(
+            status_code=422,
+            error_code="REDCLIFFE_RESCHEDULE_FAILED",
+            message=_redcliffe_update_ack_message(resp, fallback="Booking reschedule failed"),
+        )
+
+    await finalize_redcliffe_sync_log_isolated(
+        sync_log_id=sync_log_id,
+        status="success",
+        response_payload=resp,
+    )
+
+    await blood_repo.record_reschedule(
+        db,
+        current=current,
+        new_booking_id=booking_id,
+        collection_date=blood_collection_date,
+        collection_time=slot_start_time,
+        collection_time_slot_id=slot_id,
+    )
+
+    return {
+        "status": True,
+        "message": _redcliffe_update_ack_message(resp, fallback="Booking is rescheduled"),
+        "booking_id": booking_id,
+        "previous_booking_id": booking_id,
+        "blood_collection_date": blood_collection_date.isoformat(),
+        "blood_collection_time_slot_id": slot_id,
+        "slot_start_time": slot_start_time.isoformat(),
+    }
+
+
 async def reschedule_home_collection_participant_booking(
     db: AsyncSession,
     *,
@@ -2845,10 +3145,14 @@ async def reschedule_home_collection_participant_booking(
             reschedule_explanation=reschedule_explanation,
         )
     if _is_redcliffe(pkg):
-        raise AppError(
-            status_code=422,
-            error_code="UNSUPPORTED_PROVIDER",
-            message="Cancel and reschedule are not supported for Redcliffe bookings yet",
+        return await reschedule_redcliffe_participant_booking(
+            db,
+            participant=participant,
+            engagement=engagement,
+            blood_collection_date=blood_collection_date,
+            blood_collection_time_slot_id=blood_collection_time_slot_id,
+            blood_collection_time_slot=blood_collection_time_slot,
+            reschedule_reason=reschedule_reason,
         )
     return await reschedule_healthians_participant_booking(
         db,

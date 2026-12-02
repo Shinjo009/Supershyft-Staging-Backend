@@ -1,7 +1,13 @@
 from datetime import date
 
+import pytest
+
+from core.exceptions import AppError
 from modules.diagnostics.redcliffe.booking_helpers import (
+    build_redcliffe_cancel_payload,
+    build_redcliffe_reschedule_payload,
     extract_redcliffe_booking_id,
+    is_redcliffe_update_success,
     slim_redcliffe_slots,
 )
 
@@ -22,3 +28,46 @@ def test_slim_redcliffe_slots_maps_stm_id():
 def test_extract_redcliffe_booking_id_prefers_confirm():
     assert extract_redcliffe_booking_id({"booking_id": 99}) == "99"
     assert extract_redcliffe_booking_id({"pk": 88}) == "88"
+
+
+def test_build_redcliffe_cancel_payload():
+    payload = build_redcliffe_cancel_payload(booking_id="1360273", remark="not available")
+    assert payload == {
+        "booking_status": "cancelled",
+        "booking_id": 1360273,
+        "remark": "not available",
+    }
+
+
+def test_build_redcliffe_reschedule_payload():
+    payload = build_redcliffe_reschedule_payload(
+        booking_id="1360273",
+        remark="customer request",
+        collection_date=date(2023, 2, 16),
+        collection_slot_id="14",
+    )
+    assert payload["booking_status"] == "rescheduled"
+    assert payload["booking_id"] == 1360273
+    assert payload["collection_slot"] == 14
+    assert payload["collection_date"] == "2023-02-16"
+
+
+def test_build_redcliffe_cancel_payload_requires_remark():
+    with pytest.raises(AppError) as exc:
+        build_redcliffe_cancel_payload(booking_id="1", remark="  ")
+    assert exc.value.error_code == "INVALID_CANCELLATION_REASON"
+
+
+def test_is_redcliffe_update_success():
+    assert is_redcliffe_update_success(
+        {"status": "success", "booking_status": "cancelled"},
+        expected_status="cancelled",
+    )
+    assert is_redcliffe_update_success(
+        {"status": "success", "message": "Booking is rescheduled"},
+        expected_status="rescheduled",
+    )
+    assert not is_redcliffe_update_success(
+        {"status": "Failed", "message": "Phlebo assigned"},
+        expected_status="cancelled",
+    )

@@ -6,7 +6,9 @@ import re
 from datetime import date, time
 from typing import Any
 
+from core.exceptions import AppError
 from modules.diagnostics.models import DiagnosticPackage
+from modules.diagnostics.redcliffe.client import is_api_success
 
 
 def is_redcliffe(pkg: DiagnosticPackage) -> bool:
@@ -177,3 +179,78 @@ def apply_redcliffe_response_to_booking_row(
         status = confirm_response.get("booking_status")
     if status and str(status).strip().lower() == "confirmed":
         coll_row.provider_status = "Scheduled"
+
+
+def _parse_redcliffe_booking_id_int(booking_id: str) -> int:
+    bid = (booking_id or "").strip()
+    if not bid or not bid.isdigit():
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_BOOKING_ID",
+            message="Redcliffe booking id must be a numeric permanent id",
+        )
+    return int(bid)
+
+
+def _parse_redcliffe_collection_slot(slot_id: str) -> int:
+    sid = (slot_id or "").strip()
+    if not sid or not sid.isdigit():
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_SLOT_ID",
+            message="Redcliffe collection slot id must be numeric",
+        )
+    return int(sid)
+
+
+def build_redcliffe_cancel_payload(*, booking_id: str, remark: str) -> dict[str, Any]:
+    text = (remark or "").strip()
+    if not text:
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_CANCELLATION_REASON",
+            message="Cancellation remarks are required",
+        )
+    return {
+        "booking_status": "cancelled",
+        "booking_id": _parse_redcliffe_booking_id_int(booking_id),
+        "remark": text,
+    }
+
+
+def build_redcliffe_reschedule_payload(
+    *,
+    booking_id: str,
+    remark: str,
+    collection_date: date,
+    collection_slot_id: str,
+) -> dict[str, Any]:
+    text = (remark or "").strip()
+    if not text:
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_RESCHEDULE_REASON",
+            message="Reschedule reason is required",
+        )
+    return {
+        "booking_status": "rescheduled",
+        "booking_id": _parse_redcliffe_booking_id_int(booking_id),
+        "remark": text,
+        "collection_date": collection_date.isoformat(),
+        "collection_slot": _parse_redcliffe_collection_slot(collection_slot_id),
+    }
+
+
+def is_redcliffe_update_success(resp: dict[str, Any], *, expected_status: str) -> bool:
+    if not is_api_success(resp):
+        return False
+    normalized = (expected_status or "").strip().lower()
+    booking_status = resp.get("booking_status")
+    if isinstance(booking_status, str) and booking_status.strip().lower() == normalized:
+        return True
+    message = str(resp.get("message") or "").lower()
+    if normalized == "cancelled" and "cancel" in message:
+        return True
+    if normalized == "rescheduled" and "reschedul" in message:
+        return True
+    return False

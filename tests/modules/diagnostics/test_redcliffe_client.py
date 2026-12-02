@@ -8,6 +8,8 @@ from modules.diagnostics.redcliffe.client import (
     RedcliffeApiError,
     center_confirm_booking,
     center_create_booking,
+    center_update_booking,
+    center_update_booking_api_url,
     check_location_serviceable,
     get_coordinates,
     get_time_slot_list,
@@ -253,3 +255,55 @@ async def test_center_create_and_confirm_booking(monkeypatch):
     confirm_body = await center_confirm_booking(booking_id=1354195, is_confirmed=True)
     assert confirm_body["booking_status"] == "confirmed"
     assert posts[-1]["is_confirmed"] is True
+
+
+def test_center_update_booking_api_url(monkeypatch):
+    monkeypatch.setattr(
+        "modules.diagnostics.redcliffe.client.settings.REDCLIFFE_BASE_URL",
+        "https://example.test",
+    )
+    assert center_update_booking_api_url() == (
+        "https://example.test/api/external/v2/center-update-booking/"
+    )
+
+
+@pytest.mark.asyncio
+async def test_center_update_booking_cancel(monkeypatch):
+    captured: dict | None = None
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "status": "success",
+                "booking_status": "cancelled",
+                "message": "Booking is cancelled",
+            }
+
+    class FakeClient:
+        async def post(self, url, **kwargs):
+            nonlocal captured
+            captured = kwargs.get("json") or {}
+            return FakeResponse()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    monkeypatch.setattr(
+        "modules.diagnostics.redcliffe.client.httpx.AsyncClient",
+        lambda **kwargs: FakeClient(),
+    )
+    monkeypatch.setattr(
+        "modules.diagnostics.redcliffe.client.settings.REDCLIFFE_BASE_URL",
+        "https://example.test",
+    )
+
+    body = await center_update_booking(
+        {"booking_status": "cancelled", "booking_id": 1360273, "remark": "test"}
+    )
+    assert body["booking_status"] == "cancelled"
+    assert captured["remark"] == "test"
