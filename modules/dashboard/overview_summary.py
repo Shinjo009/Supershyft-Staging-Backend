@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 from datetime import date, datetime, timezone
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.session import AsyncSessionLocal
 from modules.dashboard.command_period import resolve_period_bounds
 from modules.dashboard.command_service import (
     bio_ai_pending_counts,
@@ -34,15 +32,6 @@ from modules.dashboard.overview_cache import (
     set_cached_command_overview_summary,
 )
 
-_T = TypeVar("_T")
-
-
-async def _with_isolated_session(
-    coro: Callable[[AsyncSession], Awaitable[_T]],
-) -> _T:
-    async with AsyncSessionLocal() as session:
-        return await coro(session)
-
 
 def _split(counts: dict[str, int]) -> dict[str, int]:
     return {
@@ -53,14 +42,19 @@ def _split(counts: dict[str, int]) -> dict[str, int]:
 
 
 async def build_command_overview_summary(
-    _db: AsyncSession,
+    db: AsyncSession,
     *,
     period: str,
     from_date: date | None,
     to_date: date | None,
     refresh: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return (data, meta) for GET /command/overview-summary."""
+    """Return (data, meta) for GET /command/overview-summary.
+
+    Counts run sequentially on the request session so we never open more
+    connections than the process pool can provide (gather + isolated sessions
+    previously exhausted DATABASE_POOL_SIZE + MAX_OVERFLOW).
+    """
     start, end, preset = resolve_period_bounds(
         period=period, from_date=from_date, to_date=to_date
     )
@@ -82,98 +76,50 @@ async def build_command_overview_summary(
             }
             return payload, meta
 
-    (
-        notif,
-        people_total,
-        tests,
-        quest_done,
-        blood_gen,
-        bioai_gen,
-        consult_done,
-        open_eng,
-        tickets,
-        upcoming,
-        overdue,
-        quest_pending,
-        blood_pending,
-        bioai_pending,
-        consult_pending,
-    ) = await asyncio.gather(
-        _with_isolated_session(
-            lambda s: notification_health_counts(
-                s, dispatched_from=start, dispatched_to=end
-            )
-        ),
-        _with_isolated_session(
-            lambda s: people_registered_count(
-                s, created_from=start, created_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: tests_completed_counts(
-                s, collected_from=start, collected_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: questionnaire_done_counts(
-                s, completed_from=start, completed_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: blood_report_generated_counts(
-                s, received_from=start, received_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: bioai_report_generated_counts(
-                s, received_from=start, received_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: consultation_done_counts(
-                s, done_from=start, done_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: open_engagement_counts(
-                s, start_from=start, start_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: tickets_counts(
-                s, created_from=start, created_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: upcoming_collections_counts(
-                s, collection_from=start, collection_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: overdue_collections_counts(
-                s, collection_from=start, collection_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: questionnaire_pending_counts(
-                s, assigned_from=start, assigned_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: blood_reports_pending_counts(
-                s, collected_from=start, collected_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: bio_ai_pending_counts(
-                s, stamp_from=start, stamp_to=end, all_time=all_time
-            )
-        ),
-        _with_isolated_session(
-            lambda s: consultation_pending_counts(
-                s, created_from=start, created_to=end, all_time=all_time
-            )
-        ),
+    notif = await notification_health_counts(
+        db, dispatched_from=start, dispatched_to=end
+    )
+    people_total = await people_registered_count(
+        db, created_from=start, created_to=end, all_time=all_time
+    )
+    tests = await tests_completed_counts(
+        db, collected_from=start, collected_to=end, all_time=all_time
+    )
+    quest_done = await questionnaire_done_counts(
+        db, completed_from=start, completed_to=end, all_time=all_time
+    )
+    blood_gen = await blood_report_generated_counts(
+        db, received_from=start, received_to=end, all_time=all_time
+    )
+    bioai_gen = await bioai_report_generated_counts(
+        db, received_from=start, received_to=end, all_time=all_time
+    )
+    consult_done = await consultation_done_counts(
+        db, done_from=start, done_to=end, all_time=all_time
+    )
+    open_eng = await open_engagement_counts(
+        db, start_from=start, start_to=end, all_time=all_time
+    )
+    tickets = await tickets_counts(
+        db, created_from=start, created_to=end, all_time=all_time
+    )
+    upcoming = await upcoming_collections_counts(
+        db, collection_from=start, collection_to=end, all_time=all_time
+    )
+    overdue = await overdue_collections_counts(
+        db, collection_from=start, collection_to=end, all_time=all_time
+    )
+    quest_pending = await questionnaire_pending_counts(
+        db, assigned_from=start, assigned_to=end, all_time=all_time
+    )
+    blood_pending = await blood_reports_pending_counts(
+        db, collected_from=start, collected_to=end, all_time=all_time
+    )
+    bioai_pending = await bio_ai_pending_counts(
+        db, stamp_from=start, stamp_to=end, all_time=all_time
+    )
+    consult_pending = await consultation_pending_counts(
+        db, created_from=start, created_to=end, all_time=all_time
     )
 
     generated_at = datetime.now(timezone.utc).isoformat()
