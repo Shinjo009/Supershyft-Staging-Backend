@@ -83,3 +83,36 @@ async def test_resolve_coordinates_tries_city_pincode_after_full_query_fails(mon
     )
     assert geocoded["latitude"] == pytest.approx(19.07)
     assert len(calls) >= 2
+
+
+@pytest.mark.asyncio
+async def test_resolve_coordinates_accepts_live_data_array_shape(monkeypatch):
+    async def fake_search(*, place_query: str):
+        return {
+            "status": "Success",
+            "data": [
+                {
+                    "type": "LOCALITY",
+                    "eloc": "00RO9D",
+                    "placeName": "Nityanadanagar",
+                    "placeAddress": "Mumbai, Maharashtra, 400069",
+                }
+            ],
+        }
+
+    async def fake_coords(*, eloc: str):
+        return {"latitude": 19.1176, "longitude": 72.8527}
+
+    monkeypatch.setattr(redcliffe_service.redcliffe_client, "search_area", fake_search)
+    monkeypatch.setattr(redcliffe_service.redcliffe_client, "get_coordinates", fake_coords)
+
+    geocoded = await redcliffe_service.resolve_coordinates_for_booking(
+        None,
+        address_line="1705 Pearl heaven",
+        landmark=None,
+        city="Mumbai",
+        pincode="400069",
+    )
+    assert geocoded["latitude"] == pytest.approx(19.1176)
+    assert geocoded["pincode"] == "400069"
+    assert geocoded["state"] == "Maharashtra"

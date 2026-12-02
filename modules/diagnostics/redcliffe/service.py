@@ -86,18 +86,42 @@ async def get_coordinates(*, eloc: str) -> dict[str, Any]:
     )
 
 
+def _redcliffe_search_results_list(search_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Redcliffe returns locations under ``results`` (docs) or ``data`` (live API)."""
+    for key in ("results", "data"):
+        raw = search_data.get(key)
+        if isinstance(raw, list):
+            return [item for item in raw if isinstance(item, dict)]
+    return []
+
+
 def _first_search_result(search_data: dict[str, Any]) -> dict[str, Any] | None:
-    raw = search_data.get("results")
-    if not isinstance(raw, list):
-        return None
-    for item in raw:
-        if isinstance(item, dict) and (item.get("eloc") or "").strip():
+    for item in _redcliffe_search_results_list(search_data):
+        if (item.get("eloc") or "").strip():
             return item
     return None
 
 
-def _geocoded_from_redcliffe(search_item: dict[str, Any], coords: dict[str, Any]) -> dict[str, Any]:
+def _address_fields_from_search_item(search_item: dict[str, Any]) -> dict[str, Any]:
     address = search_item.get("address") if isinstance(search_item.get("address"), dict) else {}
+    if address:
+        return address
+    place_address = (search_item.get("placeAddress") or "").strip()
+    if not place_address:
+        return {}
+    parts = [p.strip() for p in place_address.split(",") if p.strip()]
+    out: dict[str, Any] = {}
+    if parts:
+        out["city"] = parts[0]
+    if len(parts) >= 2:
+        out["state"] = parts[1]
+    if len(parts) >= 3 and parts[-1].isdigit():
+        out["pincode"] = parts[-1]
+    return out
+
+
+def _geocoded_from_redcliffe(search_item: dict[str, Any], coords: dict[str, Any]) -> dict[str, Any]:
+    address = _address_fields_from_search_item(search_item)
     lat = coords.get("latitude")
     lng = coords.get("longitude")
     out: dict[str, Any] = {
