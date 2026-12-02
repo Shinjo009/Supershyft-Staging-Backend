@@ -913,14 +913,15 @@ async def questionnaire_done_counts(
     all_time: bool,
     questionnaire_service: Any | None = None,
 ) -> dict[str, int]:
-    audience = await _questionnaire_done_audience_by_user(
+    del questionnaire_service
+    from modules.reports.questionnaire_kpi_completion import questionnaire_kpi_done_counts
+
+    return await questionnaire_kpi_done_counts(
         db,
         completed_from=completed_from,
         completed_to=completed_to,
         all_time=all_time,
-        questionnaire_service=questionnaire_service,
     )
-    return _audience_split_counts(audience)
 
 
 async def questionnaire_done_page(
@@ -1970,14 +1971,15 @@ async def questionnaire_pending_counts(
     all_time: bool,
     questionnaire_service: Any | None = None,
 ) -> dict[str, int]:
-    audience = await _questionnaire_pending_audience_by_user(
+    del questionnaire_service
+    from modules.reports.questionnaire_kpi_completion import questionnaire_kpi_pending_counts
+
+    return await questionnaire_kpi_pending_counts(
         db,
         assigned_from=assigned_from,
         assigned_to=assigned_to,
         all_time=all_time,
-        questionnaire_service=questionnaire_service,
     )
-    return _audience_split_counts(audience)
 
 
 async def questionnaire_pending_page(
@@ -2168,130 +2170,17 @@ async def _bio_ai_pending_audience_by_user(
     """Blood report loaded + questionnaire done + BioAI report_url empty/missing.
 
     Period stamp: coalesce(IHR.created_at, assessment.completed_at).
+    Period filter applied in SQL (see kpi_heavy_counts_sql).
     """
     del questionnaire_service
-    curr_pbb = current_blood_booking_subquery()
-    blood_q = (
-        select(
-            EngagementParticipant.user_id,
-            EngagementParticipant.engagement_participant_id,
-            Engagement.engagement_id,
-            Engagement.organization_id,
-            Engagement.assessment_package_id,
-        )
-        .select_from(curr_pbb)
-        .join(
-            EngagementParticipant,
-            EngagementParticipant.engagement_participant_id
-            == curr_pbb.c.engagement_participant_id,
-        )
-        .join(
-            Engagement,
-            Engagement.engagement_id == EngagementParticipant.engagement_id,
-        )
-        .where(
-            curr_pbb.c.diagnostic_report_url.is_not(None),
-            func.btrim(curr_pbb.c.diagnostic_report_url) != "",
-        )
+    from modules.reports.kpi_heavy_counts_sql import sql_bio_ai_pending_audience_by_user
+
+    return await sql_bio_ai_pending_audience_by_user(
+        db,
+        stamp_from=stamp_from,
+        stamp_to=stamp_to,
+        all_time=all_time,
     )
-    blood_rows = (await db.execute(blood_q)).all()
-    if not blood_rows:
-        return {}
-
-    user_ids = list({int(r.user_id) for r in blood_rows})
-    engagement_ids = list({int(r.engagement_id) for r in blood_rows})
-
-    from modules.reports.questionnaire_kpi_completion import (
-        load_kpi_rollups_for_engagements,
-        user_engagement_kpi_filled,
-    )
-
-    kpi_rollups = await load_kpi_rollups_for_engagements(db, engagement_ids=engagement_ids)
-
-    all_inst = (
-        await db.execute(
-            select(AssessmentInstance).where(
-                AssessmentInstance.user_id.in_(user_ids),
-                AssessmentInstance.engagement_id.in_(engagement_ids),
-            )
-        )
-    ).scalars().all()
-    grouped: dict[tuple[int, int], list[AssessmentInstance]] = {}
-    for inst in all_inst:
-        grouped.setdefault((int(inst.user_id), int(inst.engagement_id)), []).append(inst)
-
-    ihr_rows = (
-        await db.execute(
-            select(IndividualHealthReport).where(
-                IndividualHealthReport.user_id.in_(user_ids),
-                or_(
-                    IndividualHealthReport.engagement_id.in_(engagement_ids),
-                    IndividualHealthReport.engagement_id.is_(None),
-                ),
-            )
-        )
-    ).scalars().all()
-    # Prefer IHR matching engagement; key by (user_id, engagement_id)
-    ihr_by_user_eng: dict[tuple[int, int], IndividualHealthReport] = {}
-    ihr_by_user: dict[int, IndividualHealthReport] = {}
-    for ihr in ihr_rows:
-        uid = int(ihr.user_id)
-        eng = int(ihr.engagement_id) if ihr.engagement_id is not None else None
-        if eng is not None:
-            prev = ihr_by_user_eng.get((uid, eng))
-            if prev is None or int(ihr.report_id) > int(prev.report_id):
-                ihr_by_user_eng[(uid, eng)] = ihr
-        prev_u = ihr_by_user.get(uid)
-        if prev_u is None or int(ihr.report_id) > int(prev_u.report_id):
-            ihr_by_user[uid] = ihr
-
-    best: dict[int, tuple[datetime | None, int | None, int]] = {}
-    for row in blood_rows:
-        uid = int(row.user_id)
-        eng_id = int(row.engagement_id)
-        ep_id = int(row.engagement_participant_id)
-        primary = _pick_primary_instance(
-            grouped.get((uid, eng_id), []),
-            row.assessment_package_id,
-        )
-        if primary is None:
-            continue
-        if not user_engagement_kpi_filled(
-            rollups_by_engagement=kpi_rollups,
-            user_id=uid,
-            engagement_id=eng_id,
-        ):
-            continue
-
-        ihr = ihr_by_user_eng.get((uid, eng_id)) or ihr_by_user.get(uid)
-        report_url = str(ihr.report_url or "").strip() if ihr is not None else ""
-        if report_url:
-            continue
-
-        stamp = None
-        if ihr is not None and ihr.created_at is not None:
-            stamp = ihr.created_at
-        elif primary.completed_at is not None:
-            stamp = primary.completed_at
-        if not _stamp_in_period(
-            stamp,
-            stamp_from=stamp_from,
-            stamp_to=stamp_to,
-            all_time=all_time,
-        ):
-            continue
-
-        prev = best.get(uid)
-        if prev is None or (
-            stamp is not None
-            and (prev[0] is None or stamp > prev[0] or (stamp == prev[0] and ep_id > prev[2]))
-        ):
-            best[uid] = (stamp, row.organization_id, ep_id)
-
-    return {
-        uid: _audience_type(has_engagement=True, organization_id=org_id)
-        for uid, (_st, org_id, _ep) in best.items()
-    }
 
 
 async def bio_ai_pending_counts(
@@ -2302,14 +2191,15 @@ async def bio_ai_pending_counts(
     all_time: bool,
     questionnaire_service: Any | None = None,
 ) -> dict[str, int]:
-    audience = await _bio_ai_pending_audience_by_user(
+    del questionnaire_service
+    from modules.reports.kpi_heavy_counts_sql import sql_bio_ai_pending_counts
+
+    return await sql_bio_ai_pending_counts(
         db,
         stamp_from=stamp_from,
         stamp_to=stamp_to,
         all_time=all_time,
-        questionnaire_service=questionnaire_service,
     )
-    return _audience_split_counts(audience)
 
 
 async def bio_ai_pending_page(

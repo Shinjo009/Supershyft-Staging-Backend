@@ -66,6 +66,7 @@ from modules.dashboard.command_service import (
     upcoming_collections_counts,
     upcoming_collections_page,
 )
+from modules.dashboard.overview_summary import build_command_overview_summary
 from modules.dashboard.service import (
     build_dashboard_operations,
     build_dashboard_overview,
@@ -127,6 +128,26 @@ async def get_dashboard_operations(
 ):
     payload = await build_dashboard_operations(db, employee=employee)
     return success_response(payload)
+
+
+@router.get("/command/overview-summary")
+async def get_command_overview_summary(
+    period: str = Query("this_week"),
+    from_date: date | None = Query(None, alias="from"),
+    to_date: date | None = Query(None, alias="to"),
+    refresh: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+):
+    del employee
+    data, meta = await build_command_overview_summary(
+        db,
+        period=period,
+        from_date=from_date,
+        to_date=to_date,
+        refresh=refresh,
+    )
+    return success_response(data, meta=meta)
 
 
 @router.get("/command/notification-health")
