@@ -207,7 +207,18 @@ async def _resolve_consultation_from_pkg(
     db: AsyncSession,
     diagnostic_package_id: int | None,
     base_type_code: str,
+    *,
+    upgrade_engagement_type: bool = True,
 ) -> tuple[int | None, dict[str, bool] | None]:
+    """Resolve engagement type id + package consultations.
+
+    When ``upgrade_engagement_type`` is True (booking flows), a package with any
+    complementary consultation upgrades ``bio_ai`` → ``bio_ai_with_consultation``
+    (and the blood_test equivalent).
+
+    When False (admin/public onboard), keep the explicitly selected ``base_type_code``.
+    Package consultations are attached only if that type already includes consultation.
+    """
     base_type_id = await _resolve_engagement_type_id(db, base_type_code)
     if diagnostic_package_id is None:
         return base_type_id, None
@@ -217,10 +228,19 @@ async def _resolve_consultation_from_pkg(
     cc = pkg.complementary_consultation
     if not cc or not isinstance(cc, dict):
         return base_type_id, None
-    has_any = any(v is True for v in cc.values())
+    # Accept true / 1 / "true" — packages may store mixed JSON shapes.
+    has_any = any(
+        v is True or v == 1 or str(v).strip().lower() in {"true", "1", "yes"}
+        for v in cc.values()
+    )
     if not has_any:
         return base_type_id, None
-    new_code = _WITH_CONSULTATION_CODE_MAP.get(base_type_code, base_type_code)
+    normalized = (base_type_code or "").strip().lower()
+    if not upgrade_engagement_type:
+        if normalized in set(_WITH_CONSULTATION_CODE_MAP.values()):
+            return base_type_id, cc
+        return base_type_id, None
+    new_code = _WITH_CONSULTATION_CODE_MAP.get(normalized, base_type_code)
     new_type_id = await _resolve_engagement_type_id(db, new_code)
     return new_type_id or base_type_id, cc
 
@@ -2822,8 +2842,13 @@ class UsersService:
 
         # Create a new engagement for this user.
         # B2C engagements auto-assign default onboarding assistants from platform settings.
+        # Keep the selected engagement_type (e.g. bio_ai stays bio_ai even if the
+        # diagnostic package has complementary consultations).
         resolved_type_id, resolved_consultations = await _resolve_consultation_from_pkg(
-            db, diagnostic_package_id, engagement_type_code,
+            db,
+            diagnostic_package_id,
+            engagement_type_code,
+            upgrade_engagement_type=False,
         )
 
         from modules.engagements.enums import BloodCollectionType
@@ -4145,7 +4170,10 @@ class UsersService:
             )
 
             resolved_type_id, resolved_consultations = await _resolve_consultation_from_pkg(
-                db, diagnostic_package_id, engagement_type_code,
+                db,
+                diagnostic_package_id,
+                engagement_type_code,
+                upgrade_engagement_type=False,
             )
 
             engagement = await self._engagements_service.create_b2c_engagement(
