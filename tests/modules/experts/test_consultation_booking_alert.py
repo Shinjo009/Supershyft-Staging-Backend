@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, time, timedelta
+from datetime import date, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -74,8 +74,7 @@ async def test_book_consultation_slot_triggers_booking_alert(test_db_session, mo
             engagement_participant_id=participant_id,
             engagement_id=engagement_id,
             user_id=participant_user_id,
-            engagement_date=date.today(),
-            slot_start_time=time(9, 0),
+            booked_by_user_id=participant_user_id,
         )
     )
     await test_db_session.commit()

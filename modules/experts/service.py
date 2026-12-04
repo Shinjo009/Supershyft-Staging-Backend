@@ -1550,6 +1550,22 @@ class ExpertAvailabilityService:
         await self._overrides.create(db, override)
         await db.flush()
 
+        from modules.notifications.consultation_confirmed_notify import (
+            notify_participant_on_consultation_confirmed,
+        )
+        from modules.users.models import User
+
+        participant_user = await db.get(User, int(payload.user_id))
+        if participant_user is not None:
+            await notify_participant_on_consultation_confirmed(
+                db,
+                engagement=engagement,
+                participant_user=participant_user,
+                participant_user_id=int(payload.user_id),
+                booking=booking,
+                expert=expert,
+            )
+
         return {
             "message": "Consultation confirmed",
             "user_id": payload.user_id,

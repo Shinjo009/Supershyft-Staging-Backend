@@ -44,12 +44,15 @@ class DispatchRequest(BaseModel):
     otp: OtpCode | None = None
     session_details: SessionDetails | None = None
     session_details_by_user_id: dict[int, SessionDetails] | None = None
+    consultation: dict | None = None
     external_link: str | None = None
 
     @model_validator(mode="after")
     def sanitize_participant_details(self) -> "DispatchRequest":
         if self.participant_details is not None:
             validate_nested_strings(self.participant_details)
+        if self.consultation is not None:
+            validate_nested_strings(self.consultation)
         return self
 
     @field_validator("external_link")

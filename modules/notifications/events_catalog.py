@@ -206,8 +206,8 @@ EVENTS: tuple[EventDefinition, ...] = (
     EventDefinition(
         code="bookings.consultation.confirmed",
         name="Consultation confirmed",
-        status="add",
-        variable_groups=("user", "consultation"),
+        status="current",
+        variable_groups=("user", "engagement", "consultation"),
         default_recipients=("user",),
         trigger_notes="Expert portal confirm",
     ),
