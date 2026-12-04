@@ -2888,21 +2888,15 @@ class UsersService:
             ),
         )
         from modules.engagements.enums import EngagementPaymentType
-
-        if engagement.payment_type != EngagementPaymentType.paid_by_patient:
-            logger.warning(
-                "public_onboard forcing paid_by_patient (was %s) for user_id=%s",
-                engagement.payment_type,
-                user.user_id,
-            )
-            engagement.payment_type = EngagementPaymentType.paid_by_patient
-            db.add(engagement)
-            await db.flush()
+        from modules.engagements.participant_eligibility import engagement_payment_type_value
 
         consultations = _validate_requested_consultations(
             payload.consultations,
             engagement.consultations,
         )
+
+        payment_type = engagement_payment_type_value(engagement)
+        requires_payment = payment_type == EngagementPaymentType.paid_by_patient.value
 
         slot_start = (
             self._parse_time_slot(payload.blood_collection_time_slot)
@@ -2919,7 +2913,7 @@ class UsersService:
             participant_department=payload.participant_department,
             participant_blood_group=payload.participant_blood_group,
             consultations=consultations,
-            paid=False,
+            paid=False if requires_payment else True,
         )
         if is_home_blood_collection(engagement):
             if onboard_payload_has_address(payload):
@@ -2929,14 +2923,17 @@ class UsersService:
         db.add(time_slot)
         await db.flush()
 
+        if self._assessments_service is None:
+            raise RuntimeError("Assessments service is required")
+        # Always assign the local default assessment instance (even when unpaid).
+        # Metsights record creation is gated on paid below.
         assessment_instance = None
-        if bool(time_slot.paid):
-            if self._assessments_service is None:
-                raise RuntimeError("Assessments service is required")
-            assessment_instance = await self._engagements_service.ensure_assessment_instances_for_participant(
+        if engagement.assessment_package_id is not None:
+            assessment_instance = await self._assessments_service.ensure_instance_assigned(
                 db,
-                engagement=engagement,
                 user_id=user.user_id,
+                engagement_id=engagement.engagement_id,
+                package_id=int(engagement.assessment_package_id),
                 ip_address=ip_address,
                 user_agent=user_agent,
                 endpoint=endpoint,
@@ -2971,7 +2968,13 @@ class UsersService:
 
         fresh_user = await self._repository.get_user_by_id(db, user.user_id)
         profile_id = (fresh_user.metsights_profile_id or "").strip() if fresh_user else ""
-        if profile_id and engagement.enroll_for_fitprint_full and self._metsights_service is not None:
+        participant_paid = bool(time_slot.paid)
+        if (
+            participant_paid
+            and profile_id
+            and engagement.enroll_for_fitprint_full
+            and self._metsights_service is not None
+        ):
             try:
                 fitprint_package = await self._assessments_service.get_package_by_assessment_type_code(
                     db,
@@ -3005,10 +3008,12 @@ class UsersService:
                     str(exc),
                 )
 
-        # Create the primary Metsights record whenever the user has a profile.
+        # Create the primary Metsights record only when the participant is paid.
         if (
-            profile_id
+            participant_paid
+            and profile_id
             and self._metsights_service is not None
+            and assessment_instance is not None
             and not (assessment_instance.metsights_record_id or "").strip()
         ):
             try:
@@ -3070,7 +3075,11 @@ class UsersService:
                 source="public",
             )
 
-        mid = (assessment_instance.metsights_record_id or "").strip() or None
+        mid = (
+            (assessment_instance.metsights_record_id or "").strip() or None
+            if assessment_instance is not None
+            else None
+        )
         return UserOnboardResponse(
             user_id=user.user_id,
             created=created,
@@ -3078,7 +3087,9 @@ class UsersService:
             engagement_id=engagement.engagement_id,
             engagement_code=engagement.engagement_code,
             engagement_participant_id=time_slot.engagement_participant_id,
-            assessment_instance_id=int(assessment_instance.assessment_instance_id),
+            assessment_instance_id=(
+                int(assessment_instance.assessment_instance_id) if assessment_instance is not None else None
+            ),
             metsights_record_id=mid,
         )
 

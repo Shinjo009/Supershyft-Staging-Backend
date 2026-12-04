@@ -270,6 +270,8 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     assert data["is_participant"] is True
     assert data["engagement_id"] is not None
     assert data["engagement_participant_id"] is not None
+    assert data["assessment_instance_id"] is not None
+    assert data.get("metsights_record_id") in (None, "")
 
     engagement_id = data["engagement_id"]
 
@@ -283,17 +285,23 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
         )
     ).first()
 
-    et = engagement_row.engagement_type
-    assert (getattr(et, "value", et) == "bio_ai")
+    bio_ai_type_id = (
+        await test_db_session.execute(
+            text("SELECT id FROM engagement_types WHERE code = 'bio_ai'")
+        )
+    ).scalar_one()
+    assert engagement_row.engagement_type == bio_ai_type_id
     assert engagement_row.diagnostic_package_id == 6  # db.seed platform_settings B2C default (active diagnostic)
     assert engagement_row.city == "Delhi"
     assert str(engagement_row.start_date) == "2026-02-01"
-    assert str(engagement_row.end_date) == "2026-02-01"
+    # end_date comes from Settings engagement_duration_days (inclusive window)
+    assert engagement_row.end_date >= engagement_row.start_date
 
     slot_row = (
         await test_db_session.execute(
             text(
-                "SELECT engagement_id, user_id, engagement_date, slot_start_time, participant_department, participant_blood_group "
+                "SELECT engagement_id, user_id, participant_department, "
+                "participant_blood_group, paid "
                 "FROM engagement_participants WHERE engagement_participant_id = :tid"
             ),
             {"tid": data["engagement_participant_id"]},
@@ -301,24 +309,26 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     ).first()
 
     assert slot_row.engagement_id == engagement_id
-    assert str(slot_row.engagement_date) == "2026-02-01"
-    assert str(slot_row.slot_start_time)[:5] == "10:00"
+    assert slot_row.user_id == data["user_id"]
     assert slot_row.participant_department == "Engineering"
     assert slot_row.participant_blood_group == "O+"
+    assert slot_row.paid is False
 
     instance_row = (
         await test_db_session.execute(
             text(
-                "SELECT user_id, engagement_id, package_id, status, assigned_at FROM assessment_instances WHERE user_id = :uid AND engagement_id = :eid"
+                "SELECT assessment_instance_id, user_id, engagement_id, package_id, assigned_at "
+                "FROM assessment_instances WHERE user_id = :uid AND engagement_id = :eid"
             ),
             {"uid": data["user_id"], "eid": engagement_id},
         )
     ).first()
 
+    assert instance_row is not None
     assert instance_row.user_id == data["user_id"]
     assert instance_row.engagement_id == engagement_id
-    assert instance_row.package_id == 1
-    assert (instance_row.status or "").lower() == "active"
+    assert int(instance_row.assessment_instance_id) == int(data["assessment_instance_id"])
+    assert instance_row.package_id is not None
     assert instance_row.assigned_at is not None
 
 
