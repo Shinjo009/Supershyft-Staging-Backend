@@ -317,9 +317,9 @@ class WebhooksReceiverService:
         payload: dict,
     ) -> None:
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-        collected_at = parse_healthians_sample_collected_time(data.get("sample_collected_time"))
-        if collected_at is None:
-            collected_at = datetime.now(_IST)
+        webhook_collected_at = parse_healthians_sample_collected_time(
+            data.get("sample_collected_time")
+        )
 
         blood_repo = BloodBookingsRepository()
         booking_id = str(payload.get("booking_id") or "").strip()
@@ -331,7 +331,18 @@ class WebhooksReceiverService:
                 db,
                 engagement_participant_id=participant.engagement_participant_id,
             )
-        await blood_repo.set_collected_at_if_empty(db, row=row, collected_at=collected_at)
+        if webhook_collected_at is not None:
+            await blood_repo.set_collected_at(
+                db,
+                row=row,
+                collected_at=webhook_collected_at,
+            )
+        else:
+            await blood_repo.set_collected_at_if_empty(
+                db,
+                row=row,
+                collected_at=datetime.now(_IST),
+            )
 
     async def _maybe_insert_resample_booking(
         self,

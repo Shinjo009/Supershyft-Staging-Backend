@@ -156,6 +156,21 @@ class BloodBookingsRepository:
         rows = list(result.scalars().all())
         return {int(row.engagement_participant_id): row for row in rows}
 
+    async def set_collected_at(
+        self,
+        db: AsyncSession,
+        *,
+        row: ParticipantBloodBooking | None,
+        collected_at: datetime,
+    ) -> bool:
+        """Set collection timestamp; returns True when the row was updated."""
+        if row is None:
+            return False
+        row.collected_at = collected_at
+        db.add(row)
+        await db.flush()
+        return True
+
     async def set_collected_at_if_empty(
         self,
         db: AsyncSession,

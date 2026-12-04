@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -225,23 +225,30 @@ async def _seed_diagnostic_package(test_db_session, *, diagnostic_package_id: in
     await test_db_session.commit()
 
 
-async def _seed_engagement(test_db_session, *, engagement_id: int, engagement_code: str):
+async def _seed_engagement(
+    test_db_session,
+    *,
+    engagement_id: int,
+    engagement_code: str,
+    blood_collection_type: str | None = None,
+):
     await _seed_diagnostic_package(test_db_session)
-    test_db_session.add(
-        Engagement(
-            engagement_id=engagement_id,
-            engagement_name="Camp",
-            engagement_code=engagement_code,
-            engagement_type=None,
-            assessment_package_id=1,
-            diagnostic_package_id=1,
-            city="BLR",
-            slot_duration=20,
-            start_date=date(2026, 5, 1),
-            end_date=date(2026, 5, 1),
-            status="running",
-        )
-    )
+    kwargs: dict = {
+        "engagement_id": engagement_id,
+        "engagement_name": "Camp",
+        "engagement_code": engagement_code,
+        "engagement_type": None,
+        "assessment_package_id": 1,
+        "diagnostic_package_id": 1,
+        "city": "BLR",
+        "slot_duration": 20,
+        "start_date": date(2026, 5, 1),
+        "end_date": date(2026, 5, 1),
+        "status": "running",
+    }
+    if blood_collection_type is not None:
+        kwargs["blood_collection_type"] = blood_collection_type
+    test_db_session.add(Engagement(**kwargs))
     await test_db_session.commit()
 
 
@@ -425,6 +432,167 @@ async def test_sample_collected_confirmation_stamps_collected_at(
     assert ist.date() == date(2026, 10, 16)
     assert ist.hour == 7
     assert ist.minute == 19
+
+
+@pytest.mark.asyncio
+async def test_sample_collected_confirmation_overwrites_existing_collected_at(
+    async_client, test_db_session, monkeypatch
+):
+    monkeypatch.setattr(
+        "modules.webhooks.sender.service.settings.HEALTHIANS_WEBHOOK_FORWARD_URL",
+        "",
+    )
+
+    prior = datetime(2026, 1, 1, 6, 0, tzinfo=timezone.utc)
+    await _seed_engagement(
+        test_db_session,
+        engagement_id=97151,
+        engagement_code="ENG97151",
+        blood_collection_type="camp_collection",
+    )
+    await _seed_user(test_db_session, user_id=97151)
+    test_db_session.add(
+        EngagementParticipant(
+            engagement_participant_id=971501,
+            engagement_id=97151,
+            user_id=97151,
+        )
+    )
+    await test_db_session.flush()
+    test_db_session.add(
+        ParticipantBloodBooking(
+            engagement_participant_id=971501,
+            booking_id="20814258764",
+            relation=BloodBookingRelation.primary.value,
+            status=BloodBookingStatus.active.value,
+            collection_date=date(2026, 10, 16),
+            collected_at=prior,
+        )
+    )
+    await test_db_session.commit()
+
+    response = await async_client.post(
+        "/webhooks/healthians",
+        json=_sample_collected_confirmation_payload(booking_id="20814258764"),
+    )
+    assert response.status_code == 200, response.text
+
+    blood_row = (
+        await test_db_session.execute(
+            select(ParticipantBloodBooking).where(
+                ParticipantBloodBooking.engagement_participant_id == 971501
+            )
+        )
+    ).scalars().one()
+    ist = blood_row.collected_at.astimezone(ZoneInfo("Asia/Kolkata"))
+    assert ist.date() == date(2026, 10, 16)
+    assert ist.hour == 7
+    assert ist.minute == 19
+
+
+@pytest.mark.asyncio
+async def test_bs007_without_sample_collected_time_preserves_existing_collected_at(
+    async_client, test_db_session, monkeypatch
+):
+    monkeypatch.setattr(
+        "modules.webhooks.sender.service.settings.HEALTHIANS_WEBHOOK_FORWARD_URL",
+        "",
+    )
+
+    prior = datetime(2026, 3, 15, 8, 30, tzinfo=timezone.utc)
+    await _seed_engagement(test_db_session, engagement_id=97152, engagement_code="ENG97152")
+    await _seed_user(test_db_session, user_id=97152)
+    test_db_session.add(
+        EngagementParticipant(
+            engagement_participant_id=971502,
+            engagement_id=97152,
+            user_id=97152,
+        )
+    )
+    await test_db_session.flush()
+    test_db_session.add(
+        ParticipantBloodBooking(
+            engagement_participant_id=971502,
+            booking_id="20814258765",
+            relation=BloodBookingRelation.primary.value,
+            status=BloodBookingStatus.active.value,
+            collection_date=date(2026, 5, 1),
+            collected_at=prior,
+        )
+    )
+    await test_db_session.commit()
+
+    response = await async_client.post(
+        "/webhooks/healthians",
+        json=_sample_payload(
+            booking_id="20814258765",
+            booking_status="BS007",
+        ),
+    )
+    assert response.status_code == 200, response.text
+
+    blood_row = (
+        await test_db_session.execute(
+            select(ParticipantBloodBooking).where(
+                ParticipantBloodBooking.engagement_participant_id == 971502
+            )
+        )
+    ).scalars().one()
+    assert blood_row.collected_at == prior
+
+
+@pytest.mark.asyncio
+async def test_bs007_without_sample_collected_time_stamps_when_empty(
+    async_client, test_db_session, monkeypatch
+):
+    monkeypatch.setattr(
+        "modules.webhooks.sender.service.settings.HEALTHIANS_WEBHOOK_FORWARD_URL",
+        "",
+    )
+
+    await _seed_engagement(
+        test_db_session,
+        engagement_id=97153,
+        engagement_code="ENG97153",
+        blood_collection_type="home_collection",
+    )
+    await _seed_user(test_db_session, user_id=97153)
+    test_db_session.add(
+        EngagementParticipant(
+            engagement_participant_id=971503,
+            engagement_id=97153,
+            user_id=97153,
+        )
+    )
+    await test_db_session.flush()
+    test_db_session.add(
+        ParticipantBloodBooking(
+            engagement_participant_id=971503,
+            booking_id="20814258766",
+            relation=BloodBookingRelation.primary.value,
+            status=BloodBookingStatus.active.value,
+            collection_date=date(2026, 5, 1),
+        )
+    )
+    await test_db_session.commit()
+
+    response = await async_client.post(
+        "/webhooks/healthians",
+        json=_sample_payload(
+            booking_id="20814258766",
+            booking_status="BS007",
+        ),
+    )
+    assert response.status_code == 200, response.text
+
+    blood_row = (
+        await test_db_session.execute(
+            select(ParticipantBloodBooking).where(
+                ParticipantBloodBooking.engagement_participant_id == 971503
+            )
+        )
+    ).scalars().one()
+    assert blood_row.collected_at is not None
 
 
 @pytest.mark.asyncio
