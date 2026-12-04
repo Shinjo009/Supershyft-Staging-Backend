@@ -150,6 +150,13 @@ class Settings:
     )
     BLOOD_REPORTS_TIMEOUT_SECONDS: int = int(os.getenv("BLOOD_REPORTS_TIMEOUT_SECONDS", "60"))
     BLOOD_REPORTS_MAX_MB: int = int(os.getenv("BLOOD_REPORTS_MAX_MB", "10"))
+    # Private S3 storage for Blood and Bio-AI reports
+    REPORTS_S3_BUCKET: str = os.getenv("REPORTS_S3_BUCKET", "").strip()
+    REPORTS_S3_REGION: str = os.getenv("REPORTS_S3_REGION", "ap-south-1").strip()
+    REPORTS_S3_URL_EXPIRY_SECONDS: int = int(
+        os.getenv("REPORTS_S3_URL_EXPIRY_SECONDS", "1200")
+    )
+    REPORTS_S3_MAX_PDF_MB: int = int(os.getenv("REPORTS_S3_MAX_PDF_MB", "25"))
 
     # Align with admin axios timeout for camp report refresh/validate gating
     CAMP_REPORT_CLIENT_TIMEOUT_SECONDS: int = int(

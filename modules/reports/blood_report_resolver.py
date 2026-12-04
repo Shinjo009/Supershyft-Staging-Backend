@@ -22,7 +22,7 @@ from modules.reports.blood_booking_reports import get_current_report_root, get_p
 from modules.reports.blood_report_archival import (
     diagnostic_report_url_to_persist,
     is_persistable_blood_report_url,
-    resolve_persistable_diagnostic_report_url,
+    resolve_blood_report_archive_result,
 )
 from modules.reports.healthians_booking_resolver import (
     HealthiansBookingSource,
@@ -282,17 +282,28 @@ async def resolve_blood_report_url(
         existing_for_resolve = existing_diag
         is_full_for_resolve = is_full
 
-    persistable_url = await resolve_persistable_diagnostic_report_url(
+    archive_result = await resolve_blood_report_archive_result(
         source_for_resolve,
         is_full_report=is_full_for_resolve,
         existing_url=existing_for_resolve,
         assessment_instance_id=storage_assessment_id,
+        existing_s3_key=(
+            getattr(blood_root, "diagnostic_report_s3_key", None)
+            if blood_root is not None else None
+        ),
+    )
+    persistable_url = (
+        archive_result.url if archive_result is not None else None
+    )
+    s3_key_to_store = (
+        archive_result.s3_key if archive_result is not None else None
     )
     url_to_store = diagnostic_report_url_to_persist(
         is_full_report=is_full_for_resolve,
         persistable_url=persistable_url,
         existing_url=existing_diag,
     )
+    s3_key_to_store = s3_key_to_store if url_to_store else None
 
     target = await _ensure_blood_storage_root(
         db,
@@ -305,9 +316,13 @@ async def resolve_blood_report_url(
             error_code="INVALID_STATE",
             message="Blood collection row not found for this participant",
         )
-    from modules.reports.report_timestamps import set_diagnostic_report_url
+    from modules.reports.report_timestamps import (
+        set_diagnostic_report_s3_key,
+        set_diagnostic_report_url,
+    )
 
     set_diagnostic_report_url(target, url_to_store)
+    set_diagnostic_report_s3_key(target, s3_key_to_store)
     if full_report is not None:
         target.blood_parameters_full_report = full_report
     if verified_at is not None:

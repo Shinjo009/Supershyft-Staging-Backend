@@ -26,6 +26,10 @@ def set_diagnostic_report_url(target: Any, url: str | None) -> None:
     else:
         target.report_received_at = None
 
+def set_diagnostic_report_s3_key(target: Any, s3_key: str | None) -> None:
+    """Set or clear the private S3 object key for a Blood report."""
+    target.diagnostic_report_s3_key = (s3_key or "").strip() or None
+
 
 def set_bioai_report_url(target: Any, url: str | None) -> None:
     """Set IHR report_url and stamp/clear report_received_at."""
@@ -37,6 +41,12 @@ def set_bioai_report_url(target: Any, url: str | None) -> None:
             target.report_received_at = _utcnow()
     else:
         target.report_received_at = None
+
+
+
+def set_bioai_report_s3_key(target: Any, s3_key: str | None) -> None:
+    """Set or clear the private S3 object key for a Bio-AI report."""
+    target.report_s3_key = (s3_key or "").strip() or None
 
 
 def mark_consultation_done(booking: Any) -> None:

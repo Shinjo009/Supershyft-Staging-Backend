@@ -37,8 +37,14 @@ async def clear_participant_clinical_data(
         updated = 0
         for row in rows:
             if field == "report_url":
+                changed = False
                 if row.diagnostic_report_url is not None:
                     row.diagnostic_report_url = None
+                    changed = True
+                if row.diagnostic_report_s3_key is not None:
+                    row.diagnostic_report_s3_key = None
+                    changed = True
+                if changed:
                     updated += 1
             else:
                 changed = False
@@ -82,8 +88,14 @@ async def clear_participant_clinical_data(
     updated = 0
     for ihr in ihr_rows:
         if field == "report_url":
+            changed = False
             if ihr.report_url is not None:
                 ihr.report_url = None
+                changed = True
+            if ihr.report_s3_key is not None:
+                ihr.report_s3_key = None
+                changed = True
+            if changed:
                 updated += 1
         elif ihr.reports is not None:
             ihr.reports = None

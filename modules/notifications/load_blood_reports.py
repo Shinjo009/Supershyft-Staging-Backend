@@ -64,7 +64,7 @@ from modules.reports.blood_parameters_normalizer import build_grouped_from_healt
 from modules.reports.blood_report_archival import (
     diagnostic_report_url_to_persist,
     is_persistable_blood_report_url,
-    resolve_persistable_diagnostic_report_url,
+    resolve_blood_report_archive_result,
 )
 from modules.reports.blood_report_resolver import _match_customer_by_name
 from modules.reports.blood_parameters_schemas import (
@@ -535,6 +535,7 @@ async def _get_eligible_participants(
             User.last_name,
             curr_pbb.c.blood_parameters,
             curr_pbb.c.diagnostic_report_url,
+            curr_pbb.c.diagnostic_report_s3_key,
             en_sub.c.notification_services.label("blood_report_services"),
             AssessmentInstance.assessment_instance_id,
             AssessmentInstance.package_id,
@@ -786,7 +787,7 @@ async def load_blood_reports(
             (
                 user_id, engagement_id, record_id,
                 first_name, last_name,
-                blood_params, diag_url,
+                blood_params, diag_url, diag_s3_key,
                 blood_report_services, instance_id,
                 package_id, diagnostic_package_id, participant_booking_id, diagnostic_provider,
                 package_code, assessment_type_code,
@@ -994,11 +995,18 @@ async def load_blood_reports(
                 if api_full_report is not None:
                     is_full_report = api_full_report
 
-                persistable_url = await resolve_persistable_diagnostic_report_url(
+                archive_result = await resolve_blood_report_archive_result(
                     fetched_diag_url or "",
                     is_full_report=is_full_report,
                     existing_url=diag_url,
                     assessment_instance_id=instance_id,
+                    existing_s3_key=diag_s3_key,
+                )
+                persistable_url = (
+                    archive_result.url if archive_result is not None else None
+                )
+                s3_key_to_store = (
+                    archive_result.s3_key if archive_result is not None else None
                 )
                 if is_full_report and persistable_url is None:
                     details.append({
@@ -1017,6 +1025,10 @@ async def load_blood_reports(
                 # Always write the resolved value (including None) so Healthians/S3
                 # signed URLs are never left in diagnostic_report_url.
                 url_changed = (url_to_store or "") != stored_diag_url
+                s3_key_to_store = s3_key_to_store if url_to_store else None
+                s3_key_changed = (
+                    (s3_key_to_store or None) != (diag_s3_key or None)
+                )
 
                 # Full reports also require a permanent archived PDF URL. If the
                 # archived link is missing (or still a transient Healthians/S3 URL),
@@ -1036,6 +1048,7 @@ async def load_blood_reports(
                 metadata_needs_update = (
                     (api_full_report is not None and bool(stored_full_report) != api_full_report)
                     or url_changed
+                    or s3_key_changed
                 )
 
                 if skip_digital_reload:
@@ -1054,9 +1067,15 @@ async def load_blood_reports(
                                 "reason": "no blood booking row for participant",
                             })
                             continue
-                        from modules.reports.report_timestamps import set_diagnostic_report_url
+                        from modules.reports.report_timestamps import (
+                            set_diagnostic_report_s3_key,
+                            set_diagnostic_report_url,
+                        )
 
                         set_diagnostic_report_url(blood_root, url_to_store)
+                        set_diagnostic_report_s3_key(
+                            blood_root, s3_key_to_store
+                        )
                         diagnostic_report_url = url_to_store
                         if api_full_report is not None:
                             blood_root.blood_parameters_full_report = api_full_report
@@ -1095,9 +1114,15 @@ async def load_blood_reports(
                             "reason": "no blood booking row for participant",
                         })
                         continue
-                    from modules.reports.report_timestamps import set_diagnostic_report_url
+                    from modules.reports.report_timestamps import (
+                        set_diagnostic_report_s3_key,
+                        set_diagnostic_report_url,
+                    )
 
                     set_diagnostic_report_url(blood_root, url_to_store)
+                    set_diagnostic_report_s3_key(
+                        blood_root, s3_key_to_store
+                    )
                     diagnostic_report_url = url_to_store
                     blood_root.blood_parameters_full_report = api_full_report
                     blood_root.blood_parameters_verified_at = api_verified_at

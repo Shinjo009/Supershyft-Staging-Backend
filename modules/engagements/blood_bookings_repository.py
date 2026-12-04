@@ -406,6 +406,7 @@ class BloodBookingsRepository:
             alnum_order_id=current.alnum_order_id,
             provider_status=current.provider_status,
             diagnostic_report_url=current.diagnostic_report_url,
+            diagnostic_report_s3_key=current.diagnostic_report_s3_key,
             blood_parameters=current.blood_parameters,
             blood_report_raw=current.blood_report_raw,
             blood_parameters_full_report=current.blood_parameters_full_report,

@@ -23,11 +23,15 @@ from modules.diagnostics.models import DiagnosticPackage
 from modules.engagements.blood_bookings_access import get_or_create_current
 from modules.engagements.blood_bookings_repository import current_blood_booking_subquery
 from modules.engagements.models import Engagement, EngagementParticipant, ParticipantBloodBooking
+from modules.reports.report_timestamps import (
+    set_diagnostic_report_s3_key,
+    set_diagnostic_report_url,
+)
 from modules.reports.blood_booking_reports import get_current_report_root, get_participant_for_user_engagement
 from modules.reports.blood_report_archival import (
     diagnostic_report_url_to_persist,
     is_persistable_blood_report_url,
-    resolve_persistable_diagnostic_report_url,
+    resolve_blood_report_archive_result,
 )
 from modules.reports.healthians_report_fields import (
     customer_display_name,
@@ -347,12 +351,16 @@ async def sync_diagnostic_report_urls(
             )
 
             storage_instance_id = instance_id if instance_id is not None else 0
-            persistable_url = await resolve_persistable_diagnostic_report_url(
+            archive_result = await resolve_blood_report_archive_result(
                 fetched_diag_url or "",
                 is_full_report=is_full_report,
                 existing_url=diag_url,
                 assessment_instance_id=storage_instance_id,
+                existing_s3_key=getattr(blood_root, "diagnostic_report_s3_key", None)
+                if blood_root is not None else None,
             )
+            persistable_url = archive_result.url if archive_result is not None else None
+            s3_key_to_store = archive_result.s3_key if archive_result is not None else None
             if is_full_report and persistable_url is None and not is_persistable_blood_report_url(
                 diag_url
             ):
@@ -373,6 +381,7 @@ async def sync_diagnostic_report_urls(
             metadata_unchanged = (
                 not force
                 and (url_to_store or "") == (stored_diag_url or "")
+                and (s3_key_to_store or None) == (getattr(blood_root, "diagnostic_report_s3_key", None) or None)
                 and (api_full_report is None or bool(stored_full_report) == api_full_report)
                 and (
                     api_verified_at is None
@@ -407,9 +416,11 @@ async def sync_diagnostic_report_urls(
                     "reason": "no blood booking row for participant",
                 })
                 continue
-            from modules.reports.report_timestamps import set_diagnostic_report_url
 
             set_diagnostic_report_url(target, url_to_store)
+            set_diagnostic_report_s3_key(
+                target, s3_key_to_store if url_to_store else None
+            )
             if api_full_report is not None:
                 target.blood_parameters_full_report = api_full_report
             if api_verified_at is not None:

@@ -254,6 +254,7 @@ async def remediate_bad_bioai_batch(
             if ihr is not None:
                 ihr.reports = None
                 ihr.report_url = None
+                ihr.report_s3_key = None
                 db.add(ihr)
 
             user = await db.get(User, user_id)

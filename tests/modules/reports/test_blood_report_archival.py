@@ -165,7 +165,7 @@ async def test_resolve_persistable_diagnostic_report_url_full_debug_stores_healt
         raise AssertionError("archive should not run when DEBUG=True")
 
     monkeypatch.setattr(
-        "modules.reports.blood_report_archival.archive_blood_report_pdf",
+        "modules.reports.blood_report_archival.archive_blood_report_pdf_with_s3",
         _should_not_run,
     )
 
@@ -252,7 +252,7 @@ async def test_resolve_persistable_diagnostic_report_url_returns_none_on_failure
         raise RuntimeError("download failed")
 
     monkeypatch.setattr(
-        "modules.reports.blood_report_archival.archive_blood_report_pdf",
+        "modules.reports.blood_report_archival.archive_blood_report_pdf_with_s3",
         _fail_archive,
     )
 

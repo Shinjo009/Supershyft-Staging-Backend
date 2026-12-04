@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import logging
 import os
 import re
@@ -57,12 +59,20 @@ def generate_blood_report_filename() -> str:
     return "".join(secrets.choice(_FILENAME_ALPHABET) for _ in range(_FILENAME_LENGTH))
 
 
-async def archive_blood_report_pdf(
+@dataclass(frozen=True)
+class BloodReportArchiveResult:
+    """Legacy local URL and optional private S3 object key."""
+
+    url: str
+    s3_key: str | None = None
+
+
+async def archive_blood_report_pdf_with_s3(
     source_url: str,
     *,
     assessment_instance_id: int,
-) -> str:
-    """Download a PDF from ``source_url``, store locally, and return the public URL."""
+) -> BloodReportArchiveResult:
+    """Archive locally first, then best-effort upload the same PDF to private S3."""
     source = (source_url or "").strip()
     if not source:
         raise ValueError("source_url is required")
@@ -72,7 +82,7 @@ async def archive_blood_report_pdf(
             "DEBUG: skipping blood report PDF download for assessment_instance_id=%s",
             assessment_instance_id,
         )
-        return source
+        return BloodReportArchiveResult(url=source)
 
     max_bytes = settings.BLOOD_REPORTS_MAX_MB * 1024 * 1024
     timeout = float(settings.BLOOD_REPORTS_TIMEOUT_SECONDS)
@@ -121,12 +131,81 @@ async def archive_blood_report_pdf(
         raise
 
     public_url = f"{settings.BLOOD_REPORTS_BASE_URL.rstrip('/')}/{filename}.pdf"
+    s3_key = None
+
+    try:
+        from modules.reports.report_s3_storage import upload_report_pdf
+
+        s3_key = upload_report_pdf(payload, f"blood/{filename}.pdf")
+    except Exception as exc:
+        logger.warning(
+            "Blood report S3 upload failed for assessment_instance_id=%s; "
+            "local archive remains available: %s",
+            assessment_instance_id,
+            type(exc).__name__,
+        )
+
     logger.info(
-        "Archived blood report PDF for assessment_instance_id=%s at %s",
+        "Archived blood report PDF locally for assessment_instance_id=%s; "
+        "S3 upload %s",
         assessment_instance_id,
-        public_url,
+        "succeeded" if s3_key else "pending or unavailable",
     )
-    return public_url
+    return BloodReportArchiveResult(url=public_url, s3_key=s3_key)
+
+
+async def archive_blood_report_pdf(
+    source_url: str,
+    *,
+    assessment_instance_id: int,
+) -> str:
+    """Compatibility wrapper: archive locally and return the legacy public URL."""
+    result = await archive_blood_report_pdf_with_s3(
+        source_url,
+        assessment_instance_id=assessment_instance_id,
+    )
+    return result.url
+
+
+async def resolve_blood_report_archive_result(
+    healthians_url: str,
+    *,
+    is_full_report: bool,
+    existing_url: str | None,
+    assessment_instance_id: int,
+    existing_s3_key: str | None = None,
+) -> BloodReportArchiveResult | None:
+    """Resolve both the legacy URL and optional S3 key for a Blood report."""
+    healthians = (healthians_url or "").strip()
+    existing = (existing_url or "").strip()
+    existing_key = (existing_s3_key or "").strip() or None
+
+    if not is_full_report:
+        if existing and is_persistable_blood_report_url(existing):
+            return BloodReportArchiveResult(url=existing, s3_key=existing_key)
+        return None
+
+    if existing and is_persistable_blood_report_url(existing):
+        return BloodReportArchiveResult(url=existing, s3_key=existing_key)
+
+    if not healthians:
+        return None
+
+    if settings.DEBUG:
+        return BloodReportArchiveResult(url=healthians)
+
+    try:
+        return await archive_blood_report_pdf_with_s3(
+            healthians,
+            assessment_instance_id=assessment_instance_id,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Blood report archival failed for assessment_instance_id=%s: %s",
+            assessment_instance_id,
+            type(exc).__name__,
+        )
+        return None
 
 
 async def resolve_persistable_diagnostic_report_url(
@@ -136,43 +215,14 @@ async def resolve_persistable_diagnostic_report_url(
     existing_url: str | None,
     assessment_instance_id: int,
 ) -> str | None:
-    """Return the URL to store in ``participant_blood_bookings.diagnostic_report_url``.
-
-    Partial Healthians reports must never be persisted (their signed S3 links expire).
-    Production: only a successful archive to ``BLOOD_REPORTS_BASE_URL`` (or an already-
-    archived existing URL) is stored. DEBUG: full reports store the Healthians source URL
-    without downloading. Callers should write the returned value even when it is ``None``
-    so leftover transient URLs are cleared.
-    """
-    healthians = (healthians_url or "").strip()
-    existing = (existing_url or "").strip()
-
-    if not is_full_report:
-        if existing and is_persistable_blood_report_url(existing):
-            return existing
-        return None
-
-    if existing and is_persistable_blood_report_url(existing):
-        return existing
-
-    if not healthians:
-        return None
-
-    if settings.DEBUG:
-        return healthians
-
-    try:
-        return await archive_blood_report_pdf(
-            healthians,
-            assessment_instance_id=assessment_instance_id,
-        )
-    except Exception as exc:
-        logger.warning(
-            "Blood report archival failed for assessment_instance_id=%s: %s",
-            assessment_instance_id,
-            exc,
-        )
-        return None
+    """Compatibility resolver returning only the legacy Blood report URL."""
+    result = await resolve_blood_report_archive_result(
+        healthians_url,
+        is_full_report=is_full_report,
+        existing_url=existing_url,
+        assessment_instance_id=assessment_instance_id,
+    )
+    return result.url if result is not None else None
 
 
 def diagnostic_report_url_to_persist(
