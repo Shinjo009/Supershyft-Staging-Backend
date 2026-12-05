@@ -1,0 +1,2239 @@
+{
+  "_comment": "Generated from the User Journey spec (user_journey_all_combinations.txt). Texts live only in 'events'; each journey lists its steps and event keys. Journey key = engagement_type|blood_collection_type|payment_type|consultation_mode ('-' = not used).",
+  "events": {
+    "account_created": {
+      "text": "Account created",
+      "pending_text": "Account created",
+      "kind": "timestamp",
+      "source": "users.created_at",
+      "can_fail": false
+    },
+    "bioai_booking_created": {
+      "text": "Bio-AI service booking created",
+      "pending_text": "Bio-AI service booking created",
+      "kind": "timestamp",
+      "source": "participant_blood_bookings.created_at (relation = primary)",
+      "can_fail": true,
+      "failed_text": "Bio-AI service booking failed"
+    },
+    "blood_booking_created": {
+      "text": "Blood test slot booked",
+      "pending_text": "Blood test slot booked",
+      "kind": "timestamp",
+      "source": "participant_blood_bookings.created_at (relation = primary)",
+      "can_fail": true,
+      "failed_text": "Blood test slot booking failed"
+    },
+    "vifc_booking_created": {
+      "text": "Face scan (VIFC) service booking created",
+      "pending_text": "Face scan (VIFC) service booking created",
+      "kind": "no_timestamp",
+      "source": "engagement_participants row for this user + engagement",
+      "can_fail": false
+    },
+    "slot_home": {
+      "text": "Home collection slot: {collection_date} {collection_time}, lab {diagnostic_provider}",
+      "pending_text": "Home collection slot",
+      "kind": "detail",
+      "source": "participant_blood_bookings.collection_date, collection_time, diagnostic_provider",
+      "can_fail": false
+    },
+    "slot_camp": {
+      "text": "Camp collection slot: {collection_date} {collection_time}, cabin {collection_cabin}",
+      "pending_text": "Camp collection slot",
+      "kind": "detail",
+      "source": "participant_blood_bookings.collection_date, collection_time, collection_cabin",
+      "can_fail": false
+    },
+    "consult_slot_selected": {
+      "text": "Consultation slot selected: {consultation_date} {consultation_slot}",
+      "pending_text": "Consultation slot selected",
+      "kind": "timestamp",
+      "source": "consultation_bookings.created_at, consultation_date, consultation_slot",
+      "can_fail": false
+    },
+    "payment_completed": {
+      "text": "Payment completed: Rs {amount} via {payment_method}",
+      "pending_text": "Payment completed",
+      "kind": "timestamp",
+      "source": "payments.paid_at, amount_paise / 100, payment_method (user_id = this user, status = success); if no payments row exists for this engagement: engagement_participants.paid = true",
+      "can_fail": true,
+      "failed_text": "Payment failed: Rs {amount} via {payment_method}"
+    },
+    "paid_by_group": {
+      "text": "Paid by organization: {organization_name}",
+      "pending_text": "Paid by organization",
+      "kind": "detail",
+      "source": "engagements.organization_id -> organizations (no payment from the user)",
+      "can_fail": false
+    },
+    "engagement_created": {
+      "text": "Engagement created: {engagement_name} ({engagement_code})",
+      "pending_text": "Engagement created",
+      "kind": "timestamp",
+      "source": "engagements.created_at, engagement_name, engagement_code",
+      "can_fail": false
+    },
+    "engagement_dates": {
+      "text": "Engagement dates: {start_date} to {end_date}",
+      "pending_text": "Engagement dates",
+      "kind": "detail",
+      "source": "engagements.start_date, end_date",
+      "can_fail": false
+    },
+    "user_onboarded": {
+      "text": "User onboarded",
+      "pending_text": "User onboarded",
+      "kind": "no_timestamp",
+      "source": "engagement_participants row for this user + engagement",
+      "can_fail": false
+    },
+    "primary_assessment_created": {
+      "text": "Primary assessment created",
+      "pending_text": "Primary assessment created",
+      "kind": "timestamp",
+      "source": "assessment_instances.assigned_at (package = engagements.assessment_package_id, else lowest id)",
+      "can_fail": false
+    },
+    "questionnaire_completed": {
+      "text": "Health assessment questionnaire completed",
+      "pending_text": "Health assessment questionnaire completed",
+      "kind": "timestamp",
+      "source": "latest assessment_category_progress.completed_at of the required SuperShyft categories (questionnaire_categories.category_of = supershyft)",
+      "can_fail": false,
+      "progress_text": "Health assessment questionnaire: {done} of {total} SuperShyft categories completed"
+    },
+    "vifc_assessment_created": {
+      "text": "VIFC assessment created",
+      "pending_text": "VIFC assessment created",
+      "kind": "timestamp",
+      "source": "assessment_instances.assigned_at (package code = vifc)",
+      "can_fail": false
+    },
+    "face_scan_link": {
+      "text": "Face scan link generated",
+      "pending_text": "Face scan link generated",
+      "kind": "no_timestamp",
+      "source": "engagement_participants.face_scan_link",
+      "can_fail": false
+    },
+    "vifc_completed": {
+      "text": "VIFC questionnaire submitted, assessment completed",
+      "pending_text": "VIFC questionnaire submitted, assessment completed",
+      "kind": "timestamp",
+      "source": "assessment_instances.completed_at (package code = vifc)",
+      "can_fail": false
+    },
+    "face_scan_result": {
+      "text": "Face scan result received from Aurae",
+      "pending_text": "Face scan result received from Aurae",
+      "kind": "timestamp",
+      "source": "individual_health_report for the VIFC assessment (reports JSON or report_url set); report_received_at, else created_at",
+      "can_fail": false
+    },
+    "metsights_profile": {
+      "text": "MetSights profile created: {metsights_profile_id}",
+      "pending_text": "MetSights profile created",
+      "kind": "no_timestamp",
+      "source": "users.metsights_profile_id",
+      "can_fail": false
+    },
+    "assessment_synced": {
+      "text": "Primary assessment synced to MetSights: {metsights_record_id}",
+      "pending_text": "Primary assessment synced to MetSights",
+      "kind": "no_timestamp",
+      "source": "assessment_instances.metsights_record_id",
+      "can_fail": false
+    },
+    "notifications": {
+      "text": "Notifications sent: {total} (WhatsApp {whatsapp}, Email {email}), failed {failed}",
+      "pending_text": "Notifications sent",
+      "kind": "count",
+      "source": "notifications where user.user_ids contains this user and engagement_id = this engagement; channel, status",
+      "can_fail": false
+    },
+    "sample_home": {
+      "text": "Sample collected at home",
+      "pending_text": "Sample collected at home",
+      "kind": "timestamp",
+      "source": "participant_blood_bookings.collected_at",
+      "can_fail": false
+    },
+    "sample_camp": {
+      "text": "Sample collected at camp",
+      "pending_text": "Sample collected at camp",
+      "kind": "timestamp",
+      "source": "participant_blood_bookings.collected_at",
+      "can_fail": false
+    },
+    "blood_report_loaded": {
+      "text": "Blood report loaded from {diagnostic_provider}",
+      "pending_text": "Blood report loaded",
+      "kind": "timestamp",
+      "source": "participant_blood_bookings.report_received_at (diagnostic_report_url is set)",
+      "can_fail": false
+    },
+    "blood_params_pushed": {
+      "text": "Blood parameters pushed to MetSights",
+      "pending_text": "Blood parameters pushed to MetSights",
+      "kind": "timestamp",
+      "source": "assessment_category_progress of the primary assessment for category blood-parameters (is_submitted = true, completed_at = push time)",
+      "can_fail": false
+    },
+    "bioai_json": {
+      "text": "Bio-AI report JSON generated",
+      "pending_text": "Bio-AI report JSON generated",
+      "kind": "timestamp",
+      "source": "individual_health_report.created_at (reports JSON is set)",
+      "can_fail": false
+    },
+    "bioai_pdf": {
+      "text": "Bio-AI report PDF generated",
+      "pending_text": "Bio-AI report PDF generated",
+      "kind": "timestamp",
+      "source": "individual_health_report.report_received_at (report_url is set)",
+      "can_fail": false
+    },
+    "consult_booked": {
+      "text": "Consultation slot booked: {consultation_date} {consultation_slot}",
+      "pending_text": "Consultation slot booked",
+      "kind": "timestamp",
+      "source": "consultation_bookings.created_at, consultation_date, consultation_slot (want = true)",
+      "can_fail": false
+    },
+    "consult_online": {
+      "text": "Online consultation, meeting link shared: {meet_link}",
+      "pending_text": "Online consultation",
+      "kind": "detail",
+      "source": "consultation_bookings.meet_link",
+      "can_fail": false
+    },
+    "consult_offline": {
+      "text": "Offline consultation at cabin {consultation_cabin}, {engagement_address}",
+      "pending_text": "Offline consultation",
+      "kind": "detail",
+      "source": "consultation_bookings.consultation_cabin, engagements.address",
+      "can_fail": false
+    },
+    "consult_done": {
+      "text": "Consultation completed",
+      "pending_text": "Consultation completed",
+      "kind": "timestamp",
+      "source": "consultation_bookings.consultation_done_at (done = true)",
+      "can_fail": false
+    },
+    "engagement_completed": {
+      "text": "Engagement transitioned Running -> Completed",
+      "pending_text": "Engagement transitioned Running -> Completed",
+      "kind": "no_timestamp",
+      "source": "engagements.status = completed (show end_date)",
+      "can_fail": false
+    }
+  },
+  "journeys": {
+    "bio_ai|home_collection|paid_by_patient|-": {
+      "name": "BioAI_HomeCollection_PaidByPatient",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_home",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai|home_collection|paid_by_group|-": {
+      "name": "BioAI_HomeCollection_PaidByGroup",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_home",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai|camp_collection|paid_by_patient|-": {
+      "name": "BioAI_CampCollection_PaidByPatient",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_camp",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai|camp_collection|paid_by_group|-": {
+      "name": "BioAI_CampCollection_PaidByGroup",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_camp",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|home_collection|paid_by_patient|online": {
+      "name": "BioAIWithConsultation_HomeCollection_PaidByPatient_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_home",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|home_collection|paid_by_patient|offline": {
+      "name": "BioAIWithConsultation_HomeCollection_PaidByPatient_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_home",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|home_collection|paid_by_group|online": {
+      "name": "BioAIWithConsultation_HomeCollection_PaidByGroup_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_home",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|home_collection|paid_by_group|offline": {
+      "name": "BioAIWithConsultation_HomeCollection_PaidByGroup_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_home",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|camp_collection|paid_by_patient|online": {
+      "name": "BioAIWithConsultation_CampCollection_PaidByPatient_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_camp",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|camp_collection|paid_by_patient|offline": {
+      "name": "BioAIWithConsultation_CampCollection_PaidByPatient_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_camp",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|camp_collection|paid_by_group|online": {
+      "name": "BioAIWithConsultation_CampCollection_PaidByGroup_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_camp",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "bio_ai_with_consultation|camp_collection|paid_by_group|offline": {
+      "name": "BioAIWithConsultation_CampCollection_PaidByGroup_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "bioai_booking_created",
+            "slot_camp",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded",
+            "blood_params_pushed",
+            "bioai_json",
+            "bioai_pdf"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "consultation|-|paid_by_patient|online": {
+      "name": "Consultation_PaidByPatient_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "consult_slot_selected",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "consultation|-|paid_by_patient|offline": {
+      "name": "Consultation_PaidByPatient_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "consult_slot_selected",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "consultation|-|paid_by_group|online": {
+      "name": "Consultation_PaidByGroup_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "consult_slot_selected",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "consultation|-|paid_by_group|offline": {
+      "name": "Consultation_PaidByGroup_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "consult_slot_selected",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test|home_collection|paid_by_patient|-": {
+      "name": "BloodTest_HomeCollection_PaidByPatient",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_home",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test|home_collection|paid_by_group|-": {
+      "name": "BloodTest_HomeCollection_PaidByGroup",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_home",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test|camp_collection|paid_by_patient|-": {
+      "name": "BloodTest_CampCollection_PaidByPatient",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_camp",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test|camp_collection|paid_by_group|-": {
+      "name": "BloodTest_CampCollection_PaidByGroup",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_camp",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|home_collection|paid_by_patient|online": {
+      "name": "BloodTestWithConsultation_HomeCollection_PaidByPatient_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_home",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|home_collection|paid_by_patient|offline": {
+      "name": "BloodTestWithConsultation_HomeCollection_PaidByPatient_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_home",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|home_collection|paid_by_group|online": {
+      "name": "BloodTestWithConsultation_HomeCollection_PaidByGroup_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_home",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|home_collection|paid_by_group|offline": {
+      "name": "BloodTestWithConsultation_HomeCollection_PaidByGroup_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_home",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_home"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|camp_collection|paid_by_patient|online": {
+      "name": "BloodTestWithConsultation_CampCollection_PaidByPatient_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_camp",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|camp_collection|paid_by_patient|offline": {
+      "name": "BloodTestWithConsultation_CampCollection_PaidByPatient_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_camp",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|camp_collection|paid_by_group|online": {
+      "name": "BloodTestWithConsultation_CampCollection_PaidByGroup_Online",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_camp",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_online",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "blood_test_with_consultation|camp_collection|paid_by_group|offline": {
+      "name": "BloodTestWithConsultation_CampCollection_PaidByGroup_Offline",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "blood_booking_created",
+            "slot_camp",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "primary_assessment_created",
+            "questionnaire_completed"
+          ]
+        },
+        {
+          "step": "Data Sync",
+          "events": [
+            "metsights_profile",
+            "assessment_synced"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Collection",
+          "events": [
+            "sample_camp"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "blood_report_loaded"
+          ]
+        },
+        {
+          "step": "Consultation",
+          "events": [
+            "consult_booked",
+            "consult_offline",
+            "consult_done"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "vifc|-|paid_by_patient|-": {
+      "name": "VIFC_PaidByPatient",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "vifc_booking_created",
+            "payment_completed"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "vifc_assessment_created",
+            "face_scan_link",
+            "vifc_completed"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "face_scan_result"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    },
+    "vifc|-|paid_by_group|-": {
+      "name": "VIFC_PaidByGroup",
+      "steps": [
+        {
+          "step": "Account",
+          "events": [
+            "account_created"
+          ]
+        },
+        {
+          "step": "Booking",
+          "events": [
+            "vifc_booking_created",
+            "paid_by_group"
+          ]
+        },
+        {
+          "step": "Setup",
+          "events": [
+            "engagement_created",
+            "engagement_dates"
+          ]
+        },
+        {
+          "step": "Assessment",
+          "events": [
+            "user_onboarded",
+            "vifc_assessment_created",
+            "face_scan_link",
+            "vifc_completed"
+          ]
+        },
+        {
+          "step": "Notifications",
+          "events": [
+            "notifications"
+          ]
+        },
+        {
+          "step": "Reports",
+          "events": [
+            "face_scan_result"
+          ]
+        },
+        {
+          "step": "Completion",
+          "events": [
+            "engagement_completed"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1097,6 +1097,27 @@ async def employee_list_users(
     )
 
 
+@router.get("/{user_id}/participant-journey/engagements")
+async def employee_get_user_engagement_journeys(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+    users_service: UsersService = Depends(get_users_service),
+):
+    """User Journey page: one config-driven journey per engagement the user is enrolled in."""
+    from modules.users.user_journey.service import UserJourneyService
+
+    user = await users_service.get_user_details_for_employee(db, employee=employee, user_id=user_id)
+    data = await UserJourneyService().get_user_journeys(db, employee=employee, user_id=user_id)
+    data["user"] = {
+        "user_id": user.user_id,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "phone": mask_phone(user.phone),
+    }
+    return success_response(data)
+
+
 @router.get("/{user_id}/participant-journey/page-bootstrap")
 async def employee_get_participant_journey_page_bootstrap(
     user_id: int,
