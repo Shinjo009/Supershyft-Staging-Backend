@@ -35,6 +35,7 @@ async def test_duplicate_diagnostic_package_repository(test_db_session: AsyncSes
         bookings_count=10,
         price=1500.00,
         original_price=2000.00,
+        min_price=1200.00,
         is_most_popular=True,
         gender_suitability="both",
         status="active",
@@ -74,9 +75,11 @@ async def test_duplicate_diagnostic_package_repository(test_db_session: AsyncSes
 
     assert duplicated is not None
     assert duplicated.diagnostic_package_id != pkg_id
-    assert duplicated.package_name == "Original Package copy"
+    assert duplicated.package_name == "Original Package (Copy)"
     assert duplicated.bookings_count == 0
+    assert duplicated.status == "inactive"
     assert float(duplicated.price) == 1500.00
+    assert float(duplicated.min_price) == 1200.00
     assert duplicated.diagnostic_provider == "Healthians"
 
     # Verify relations duplicated

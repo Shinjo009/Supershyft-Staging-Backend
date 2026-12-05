@@ -798,13 +798,25 @@ class DiagnosticsRepository:
         return int(result.rowcount or 0)
 
     async def duplicate_package(self, db: AsyncSession, *, package_id: int) -> DiagnosticPackage | None:
+        """Create a full, independent copy of a package.
+
+        The copy gets every package field, health areas, about text, tags, reasons,
+        samples, preparations and filter chips. It is named "<name> (Copy)", starts
+        inactive with zero bookings, and lives in its own new package group.
+
+        Test groups: catalog groups (forked_from_group_id IS NULL) are linked as-is.
+        Package-only groups (forked_from_group_id IS NOT NULL) are duplicated with
+        their tests so edits on the copy never touch the original package.
+        """
         result = await db.execute(
             select(DiagnosticPackage)
             .where(DiagnosticPackage.diagnostic_package_id == package_id)
             .options(
                 selectinload(DiagnosticPackage.reasons),
                 selectinload(DiagnosticPackage.tags),
-                selectinload(DiagnosticPackage.test_group_assignments),
+                selectinload(DiagnosticPackage.test_group_assignments).selectinload(
+                    DiagnosticPackageTestGroup.group
+                ),
                 selectinload(DiagnosticPackage.samples),
                 selectinload(DiagnosticPackage.preparations),
                 selectinload(DiagnosticPackage.filter_chip_links),
@@ -816,7 +828,7 @@ class DiagnosticsRepository:
 
         duplicated = DiagnosticPackage(
             reference_id=original.reference_id,
-            package_name=f"{original.package_name} copy",
+            package_name=f"{original.package_name} (Copy)",
             package_image=original.package_image,
             diagnostic_provider=original.diagnostic_provider,
             external_package_code=original.external_package_code,
@@ -828,10 +840,12 @@ class DiagnosticsRepository:
             bookings_count=0,
             price=original.price,
             original_price=original.original_price,
+            min_price=original.min_price,
             is_most_popular=original.is_most_popular,
             complementary_consultation=original.complementary_consultation,
             gender_suitability=original.gender_suitability,
-            status=original.status,
+            # Copies stay hidden from the website until an admin turns them on.
+            status="inactive",
             package_for=original.package_for,
             display_order=original.display_order,
         )
@@ -863,11 +877,28 @@ class DiagnosticsRepository:
                 )
             )
 
-        for tg in original.test_group_assignments:
+        ordered_assignments = sorted(
+            original.test_group_assignments,
+            key=lambda row: (row.display_order is None, row.display_order or 0, row.id),
+        )
+        for tg in ordered_assignments:
+            group = tg.group
+            target_group_id = tg.group_id
+            if group is not None and group.forked_from_group_id is not None:
+                # Package-only group: give the copy its own fork with the same tests.
+                forked = await self.duplicate_test_group_for_package(
+                    db,
+                    source_group_id=int(group.group_id),
+                    forked_from_group_id=int(group.forked_from_group_id),
+                    package_id=int(duplicated.diagnostic_package_id),
+                )
+                if forked is None:
+                    continue
+                target_group_id = forked.group_id
             db.add(
                 DiagnosticPackageTestGroup(
                     diagnostic_package_id=duplicated.diagnostic_package_id,
-                    group_id=tg.group_id,
+                    group_id=target_group_id,
                     display_order=tg.display_order,
                 )
             )
