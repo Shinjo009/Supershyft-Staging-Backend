@@ -1,4 +1,4 @@
-"""Diwali family-onboard gift notifications (booker + receiver, WhatsApp + email)."""
+"""Family-onboard gift notifications (booker + receiver, WhatsApp + email)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,19 @@ logger = logging.getLogger(__name__)
 
 GIFT_URL = "https://app.supershyft.com"
 DEFAULT_GIFT_CARD_MESSAGE = "Wishing you joy and light."
-GIFT_CARD_OCCASION = "diwali"
+
+OCCASION_BY_DISCOUNT_CODE: dict[str, str] = {
+    "SUPERDIWALI": "diwali",
+    "SUPERCHRISTMAS": "christmas",
+}
+
+
+def occasion_for_discount_code(discount_code: str | None) -> str | None:
+    """Return bio-ai-reports ``occasion`` when the coupon maps to a gift card; else None."""
+    normalized = (discount_code or "").strip().upper()
+    if not normalized:
+        return None
+    return OCCASION_BY_DISCOUNT_CODE.get(normalized)
 
 SENDER_WHATSAPP_KEY = "family-onboard-sender-whatsapp"
 SENDER_EMAIL_KEY = "family-onboard-sender-email"
@@ -101,15 +113,20 @@ async def _resolve_receiver_gift_card_url(
     engagement_id: int,
     relationship: str | None,
     booker_message: str | None,
+    discount_code: str | None = None,
     bio_ai_reports_client: BioAiReportsClient | None = None,
 ) -> str:
+    occasion = occasion_for_discount_code(discount_code)
+    if occasion is None:
+        return GIFT_URL
+
     client = bio_ai_reports_client or BioAiReportsClient()
     payload = {
         "sender_name": _display_name(booker),
         "receiver_name": _display_name(recipient),
         "relation": _format_relationship(relationship),
         "message": _gift_card_message(booker_message),
-        "occasion": GIFT_CARD_OCCASION,
+        "occasion": occasion,
     }
     try:
         response = await tracked_integration_call(
@@ -230,6 +247,7 @@ async def notify_family_onboard_gift(
     engagement_id: int,
     relationship: str | None,
     booker_message: str | None = None,
+    discount_code: str | None = None,
     bio_ai_reports_client: BioAiReportsClient | None = None,
 ) -> None:
     """Best-effort gift notifications after family-onboard payment confirm."""
@@ -246,48 +264,85 @@ async def notify_family_onboard_gift(
         engagement_id=eid,
         relationship=relationship,
         booker_message=booker_message,
+        discount_code=discount_code,
         bio_ai_reports_client=bio_ai_reports_client,
     )
     receiver_wa_details = {**base_details, "gift_url": receiver_gift_url}
     booker_id = int(booker.user_id)
     recipient_id = int(recipient.user_id)
 
-    from modules.notifications.engine import get_notification_engine
+    from modules.notifications.engine import NotificationEngine
 
-    engine = get_notification_engine()
-    await engine.emit(
-        db,
-        event_code="family.gift_sent",
-        engagement_id=eid,
-        recipient_types=["booker"],
-        context={
-            "booker_user_id": booker_id,
-            "user_id": booker_id,
-            "participant_details": base_details,
-            "fallback_service_keys": [SENDER_WHATSAPP_KEY, SENDER_EMAIL_KEY],
-        },
+    engine = NotificationEngine(
+        notifications_service=notifications_service,
+        notifications_repository=repo,
     )
     receiver_keys = [RECEIVER_WHATSAPP_KEY]
     if not _should_skip_receiver_email(recipient, booker):
         receiver_keys.append(RECEIVER_EMAIL_KEY)
-    await engine.emit(
-        db,
-        event_code="family.gift_received",
-        engagement_id=eid,
-        recipient_types=["members"],
-        context={
-            "user_id": recipient_id,
-            "user_ids": [recipient_id],
-            "participant_details": receiver_wa_details,
-            "fallback_service_keys": receiver_keys,
-        },
-    )
+
+    sender_keys_to_emit: list[str] = []
+    for service_key in (SENDER_WHATSAPP_KEY, SENDER_EMAIL_KEY):
+        gift_event = _EVENT_BY_SERVICE_KEY.get(service_key, "family.gift_sent")
+        skip_reason = await should_skip_notification(
+            db,
+            event_code=gift_event,
+            user_id=booker_id,
+            engagement_id=eid,
+            repository=repo,
+            service_key=service_key,
+        )
+        if not skip_reason:
+            sender_keys_to_emit.append(service_key)
+    if sender_keys_to_emit:
+        await engine.emit(
+            db,
+            event_code="family.gift_sent",
+            engagement_id=eid,
+            recipient_types=["booker"],
+            context={
+                "booker_user_id": booker_id,
+                "user_id": booker_id,
+                "participant_details": base_details,
+                "fallback_service_keys": sender_keys_to_emit,
+            },
+        )
+
+    receiver_keys_to_emit: list[str] = []
+    for service_key in receiver_keys:
+        gift_event = _EVENT_BY_SERVICE_KEY.get(service_key, "family.gift_received")
+        skip_reason = await should_skip_notification(
+            db,
+            event_code=gift_event,
+            user_id=recipient_id,
+            engagement_id=eid,
+            repository=repo,
+            service_key=service_key,
+        )
+        if not skip_reason:
+            receiver_keys_to_emit.append(service_key)
+    for service_key in receiver_keys_to_emit:
+        await engine.emit(
+            db,
+            event_code="family.gift_received",
+            engagement_id=eid,
+            recipient_types=["members"],
+            context={
+                "user_id": recipient_id,
+                "user_ids": [recipient_id],
+                "members": [{"user_id": recipient_id}],
+                "participant_details": receiver_wa_details,
+                "fallback_service_keys": [service_key],
+                "service_key": service_key,
+            },
+        )
 
 
 __all__ = [
     "DEFAULT_GIFT_CARD_MESSAGE",
-    "GIFT_CARD_OCCASION",
+    "OCCASION_BY_DISCOUNT_CODE",
     "GIFT_URL",
+    "occasion_for_discount_code",
     "SENDER_WHATSAPP_KEY",
     "SENDER_EMAIL_KEY",
     "RECEIVER_WHATSAPP_KEY",

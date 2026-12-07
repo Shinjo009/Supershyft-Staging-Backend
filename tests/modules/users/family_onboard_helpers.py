@@ -133,6 +133,28 @@ async def seed_family_onboard_onboarding_notification_setup(
     await test_db_session.commit()
 
 
+async def seed_relaxed_engagement_notification_bindings(
+    test_db_session: AsyncSession,
+) -> None:
+    """Allow platform notification_events bindings when engagement slots are unset."""
+    await test_db_session.execute(
+        text(
+            """
+            INSERT INTO platform_settings (
+                settings_id,
+                b2c_default_assessment_package_id,
+                b2c_default_diagnostic_package_id,
+                strict_engagement_notification_bindings
+            )
+            VALUES (1, 1, 6, false)
+            ON CONFLICT (settings_id) DO UPDATE SET
+                strict_engagement_notification_bindings = false
+            """
+        )
+    )
+    await test_db_session.commit()
+
+
 async def seed_family_onboard_platform_defaults(test_db_session: AsyncSession) -> None:
     """Seed packages aligned with platform_settings B2C default diagnostic_package_id=6."""
     await test_db_session.execute(

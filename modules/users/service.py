@@ -4317,6 +4317,9 @@ class UsersService:
             .all()
         )
         booker_user = await self._repository.get_user_by_id(db, int(caller_user_id))
+        from modules.notifications.payment_emit_context import fetch_order_discount_code
+
+        order_discount_code = await fetch_order_discount_code(db, order_id=int(order.order_id))
 
         order_members: list[dict[str, int]] = []
         if booking_ids:
@@ -4412,6 +4415,7 @@ class UsersService:
                         booker_message=(
                             participant.booker_message if participant is not None else None
                         ),
+                        discount_code=order_discount_code or None,
                     )
 
         pay_result["booker_user_id"] = int(caller_user_id)

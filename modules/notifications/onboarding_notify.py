@@ -6,7 +6,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.notifications.engine import get_notification_engine
+from modules.notifications.engine import NotificationEngine
 
 logger = logging.getLogger(__name__)
 
@@ -119,14 +119,19 @@ async def notify_onboarding_assistants_on_enrollment(
     participant_details: dict[str, str] | None,
 ) -> None:
     """Emit ``users.onboarded`` for every global/engagement binding (participant + assistants, etc.)."""
-    _ = notifications_service
-    _ = notifications_repository
+    if notifications_service is None:
+        return
+    repo = notifications_repository or notifications_service._repo
     _ = engagements_repository
     details = _with_participant_user_id(participant_details, participant_user_id)
     engagement_id = int(engagement.engagement_id)
+    engine = NotificationEngine(
+        notifications_service=notifications_service,
+        notifications_repository=repo,
+    )
 
     try:
-        await get_notification_engine().emit(
+        await engine.emit(
             db,
             event_code="users.onboarded",
             engagement_id=engagement_id,

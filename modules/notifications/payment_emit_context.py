@@ -90,6 +90,32 @@ async def _family_gift_participant_details(
     return details
 
 
+async def fetch_order_discount_code(db: AsyncSession, *, order_id: int) -> str:
+    """Latest committed/reserved discount code for an order, or empty string."""
+    code, _discount_paise = await _fetch_order_discount_usage(db, order_id=order_id)
+    return code
+
+
+async def _fetch_order_discount_usage(
+    db: AsyncSession, *, order_id: int
+) -> tuple[str, int | None]:
+    usage_rows = await db.execute(
+        select(DiscountUsage, DiscountCode.code)
+        .join(DiscountCode, DiscountCode.discount_code_id == DiscountUsage.discount_code_id)
+        .where(
+            DiscountUsage.order_id == int(order_id),
+            DiscountUsage.status.in_(("committed", "reserved")),
+        )
+        .order_by(DiscountUsage.usage_id.desc())
+        .limit(1)
+    )
+    usage_pair = usage_rows.first()
+    if usage_pair is None:
+        return "", None
+    usage, code_str = usage_pair
+    return (code_str or "").strip(), int(usage.discount_paise or 0)
+
+
 async def build_payment_completed_emit_context(
     db: AsyncSession,
     *,
@@ -132,23 +158,9 @@ async def build_payment_completed_emit_context(
         if pay_row and pay_row.razorpay_payment_id:
             payment_id = pay_row.razorpay_payment_id
 
-    discount_code = ""
-    discount_paise: int | None = None
-    usage_rows = await db.execute(
-        select(DiscountUsage, DiscountCode.code)
-        .join(DiscountCode, DiscountCode.discount_code_id == DiscountUsage.discount_code_id)
-        .where(
-            DiscountUsage.order_id == int(order.order_id),
-            DiscountUsage.status.in_(("committed", "reserved")),
-        )
-        .order_by(DiscountUsage.usage_id.desc())
-        .limit(1)
+    discount_code, discount_paise = await _fetch_order_discount_usage(
+        db, order_id=int(order.order_id)
     )
-    usage_pair = usage_rows.first()
-    if usage_pair is not None:
-        usage, code_str = usage_pair
-        discount_code = (code_str or "").strip()
-        discount_paise = int(usage.discount_paise or 0)
 
     payment_block: dict[str, Any] = {
         "order_id": order.razorpay_order_id,

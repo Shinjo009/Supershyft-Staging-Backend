@@ -546,6 +546,36 @@ async def fastapi_app(
 
     app.dependency_overrides[get_notifications_service] = lambda: capturing_notifications_service
 
+    from modules.users.dependencies import get_users_service as _get_users_service_dep
+
+    def _get_users_service_for_tests():
+        from modules.audit.repository import AuditRepository
+        from modules.audit.service import AuditService
+        from modules.assessments.dependencies import get_assessments_service
+        from modules.engagements.dependencies import get_engagements_service
+        from modules.metsights.dependencies import get_metsights_service
+        from modules.questionnaire.dependencies import get_questionnaire_user_service
+        from modules.platform_settings.dependencies import get_platform_settings_service_readonly
+        from modules.payments.services import PaymentsService
+        from modules.users.repository import UsersRepository
+        from modules.users.service import UsersService
+        from modules.aurae.dependencies import get_aurae_service
+
+        return UsersService(
+            repository=UsersRepository(),
+            audit_service=AuditService(AuditRepository()),
+            engagements_service=get_engagements_service(),
+            assessments_service=get_assessments_service(),
+            platform_settings_service=get_platform_settings_service_readonly(),
+            metsights_service=get_metsights_service(),
+            payments_service=PaymentsService(),
+            notifications_service=capturing_notifications_service,
+            questionnaire_service=get_questionnaire_user_service(),
+            aurae_service=get_aurae_service(),
+        )
+
+    app.dependency_overrides[_get_users_service_dep] = _get_users_service_for_tests
+
     await _ensure_otp_notification_services(test_db_session)
     _wire_capturing_notification_engine(capturing_notifications_service)
 

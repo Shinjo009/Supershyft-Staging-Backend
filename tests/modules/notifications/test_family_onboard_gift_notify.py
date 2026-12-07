@@ -18,11 +18,13 @@ from modules.notifications.family_onboard_gift_notify import (
     SENDER_WHATSAPP_KEY,
     _is_booker_plus_alias_email,
     notify_family_onboard_gift,
+    occasion_for_discount_code,
 )
 from modules.notifications.repository import NotificationsRepository
 from modules.notifications.service import NotificationsService
 from modules.users.models import User
 
+from modules.notifications.engine import reset_notification_engine
 from tests.modules.notifications.dispatch_mocks import patch_service_direct_deliver
 
 _KEYS = (
@@ -33,6 +35,13 @@ _KEYS = (
 )
 
 _TEST_CARD_URL = "https://bio-ai-reports.supershyft.com/r/test-family-gift-card"
+
+
+@pytest.fixture(autouse=True)
+def _reset_notification_engine_singleton():
+    reset_notification_engine()
+    yield
+    reset_notification_engine()
 
 
 @pytest.fixture(autouse=True)
@@ -129,6 +138,15 @@ def test_is_booker_plus_alias_email():
     assert _is_booker_plus_alias_email("other@example.com", "adi@example.com") is False
 
 
+def test_occasion_for_discount_code():
+    assert occasion_for_discount_code("SUPERDIWALI") == "diwali"
+    assert occasion_for_discount_code("superdiwali") == "diwali"
+    assert occasion_for_discount_code("SUPERCHRISTMAS") == "christmas"
+    assert occasion_for_discount_code("SAVE10") is None
+    assert occasion_for_discount_code(None) is None
+    assert occasion_for_discount_code("") is None
+
+
 async def _reload_user(test_db_session, user_id: int) -> User:
     row = await test_db_session.execute(select(User).where(User.user_id == user_id))
     return row.scalar_one()
@@ -172,6 +190,7 @@ async def test_notify_family_onboard_gift_dispatches_four_services(test_db_sessi
         recipient=recipient,
         engagement_id=88099,
         relationship="child",
+        discount_code="SUPERDIWALI",
     )
 
     assert len(deliver_calls) == 4
@@ -211,6 +230,126 @@ async def test_notify_family_onboard_gift_dispatches_four_services(test_db_sessi
     assert sync_row.status == STATUS_INTEGRATION_SYNC["success"]
     assert str(sync_row.api_endpoint_url).endswith("/api/cards")
     assert (sync_row.response_payload or {}).get("url") == _TEST_CARD_URL
+    assert (sync_row.response_payload or {}).get("payload_echo", {}).get("occasion") == "diwali"
+
+
+@pytest.mark.asyncio
+async def test_receiver_gift_card_superchristmas_occasion(test_db_session, monkeypatch):
+    await _seed_gift_services(test_db_session)
+    await _seed_engagement(test_db_session, engagement_id=88098)
+    payloads: list[dict] = []
+
+    async def _create_gift_card(self, payload):
+        payloads.append(payload)
+        return {"url": _TEST_CARD_URL}
+
+    monkeypatch.setattr(BioAiReportsClient, "create_gift_card", _create_gift_card)
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    booker = User(
+        user_id=88011,
+        first_name="Adi",
+        last_name="Kumar",
+        phone="9000880011",
+        email="adi11@example.com",
+        is_participant=True,
+        status="active",
+    )
+    recipient = User(
+        user_id=88012,
+        first_name="Akash",
+        last_name="Kumar",
+        phone="9000880012",
+        email="akash11@example.com",
+        is_participant=True,
+        status="active",
+    )
+    test_db_session.add_all([booker, recipient])
+    await test_db_session.commit()
+    booker = await _reload_user(test_db_session, 88011)
+    recipient = await _reload_user(test_db_session, 88012)
+
+    svc = NotificationsService(NotificationsRepository())
+    await notify_family_onboard_gift(
+        test_db_session,
+        notifications_service=svc,
+        booker=booker,
+        recipient=recipient,
+        engagement_id=88098,
+        relationship="child",
+        discount_code="SUPERCHRISTMAS",
+    )
+
+    assert len(payloads) == 1
+    assert payloads[0]["occasion"] == "christmas"
+
+
+@pytest.mark.asyncio
+async def test_receiver_gift_card_skipped_without_mapped_coupon(test_db_session, monkeypatch):
+    await _seed_gift_services(test_db_session)
+    await _seed_engagement(test_db_session, engagement_id=88097)
+    call_count = {"n": 0}
+
+    async def _create_gift_card(self, payload):
+        call_count["n"] += 1
+        return {"url": _TEST_CARD_URL}
+
+    monkeypatch.setattr(BioAiReportsClient, "create_gift_card", _create_gift_card)
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    booker = User(
+        user_id=88021,
+        first_name="Adi",
+        last_name="Kumar",
+        phone="9000880021",
+        email="adi21@example.com",
+        is_participant=True,
+        status="active",
+    )
+    recipient = User(
+        user_id=88022,
+        first_name="Akash",
+        last_name="Kumar",
+        phone="9000880022",
+        email="akash22@example.com",
+        is_participant=True,
+        status="active",
+    )
+    test_db_session.add_all([booker, recipient])
+    await test_db_session.commit()
+    booker = await _reload_user(test_db_session, 88021)
+    recipient = await _reload_user(test_db_session, 88022)
+
+    svc = NotificationsService(NotificationsRepository())
+    await notify_family_onboard_gift(
+        test_db_session,
+        notifications_service=svc,
+        booker=booker,
+        recipient=recipient,
+        engagement_id=88097,
+        relationship="child",
+        discount_code="SAVE10",
+    )
+
+    assert call_count["n"] == 0
+    receiver_calls = [
+        c for c in deliver_calls if RECEIVER_WHATSAPP_KEY == _call_service_key(c)
+    ]
+    assert len(receiver_calls) == 1
+    assert receiver_calls[0]["participant_details"]["gift_url"] == GIFT_URL
+
+    sync_count = (
+        await test_db_session.execute(
+            text(
+                "SELECT COUNT(*) FROM integration_sync_logs "
+                "WHERE provider = 'bio_ai_reports' AND engagement_id = :eid"
+            ),
+            {"eid": 88097},
+        )
+    ).scalar_one()
+    assert sync_count == 0
 
 
 @pytest.mark.asyncio
@@ -261,6 +400,7 @@ async def test_receiver_gift_card_api_failure_falls_back_to_app_url(test_db_sess
         engagement_id=88089,
         relationship="sister",
         booker_message="Wishing you joy and light.",
+        discount_code="SUPERDIWALI",
     )
 
     receiver_calls = [
@@ -415,6 +555,7 @@ async def test_notify_dedup_skips_second_send(test_db_session, monkeypatch):
         recipient=recipient,
         engagement_id=88399,
         relationship="child",
+        discount_code="superdiwali",
     )
     first_count = (
         await test_db_session.execute(
@@ -430,6 +571,7 @@ async def test_notify_dedup_skips_second_send(test_db_session, monkeypatch):
         recipient=recipient,
         engagement_id=88399,
         relationship="child",
+        discount_code="superdiwali",
     )
     second_count = (
         await test_db_session.execute(
