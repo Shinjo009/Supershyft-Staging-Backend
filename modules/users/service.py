@@ -128,6 +128,28 @@ def _integrity_error_reason(exc: IntegrityError) -> str:
     return "Database constraint violation"
 
 
+def _onboard_phone_mask_last4(phone: str | None) -> str | None:
+    if not phone:
+        return None
+    digits = "".join(c for c in str(phone) if c.isdigit())
+    if len(digits) >= 4:
+        return f"****{digits[-4:]}"
+    if digits:
+        return f"****{digits}"
+    return None
+
+
+def _onboard_email_attached_message(owner: User) -> str:
+    masked = _onboard_phone_mask_last4(owner.phone)
+    if masked:
+        return f"This email is attached with this number {masked}"
+    return "This email is attached with another account"
+
+
+def _non_null_profile_fields(data: dict) -> dict:
+    return {key: value for key, value in data.items() if value is not None}
+
+
 _diagnostics_repo = DiagnosticsRepository()
 
 
@@ -2514,6 +2536,25 @@ class UsersService:
 
         raise AppError(status_code=409, error_code="CONFLICT", message="Unable to create profile")
 
+    async def _raise_if_onboard_email_owned_by_other_user(
+        self,
+        db: AsyncSession,
+        *,
+        email: str | None,
+        user_id: int,
+    ) -> None:
+        candidate = (email or "").strip()
+        if not candidate or "@" not in candidate:
+            return
+
+        owner = await self._repository.get_user_by_email(db, candidate)
+        if owner is not None and int(owner.user_id) != int(user_id):
+            raise AppError(
+                status_code=409,
+                error_code="CONFLICT",
+                message=_onboard_email_attached_message(owner),
+            )
+
     async def _apply_email_if_different(
         self,
         db: AsyncSession,
@@ -2530,26 +2571,9 @@ class UsersService:
         if existing.lower() == candidate.lower():
             return user
 
-        owner = await self._repository.get_user_by_email(db, candidate)
-        if owner is not None and int(owner.user_id) != int(user.user_id):
-            if owner.parent_id is not None and int(owner.parent_id) == int(user.user_id):
-                try:
-                    alias = await self._allocate_plus_alias_email(db, candidate)
-                    await self._repository.update_user_partial(
-                        db, int(owner.user_id), {"email": alias}
-                    )
-                except IntegrityError as exc:
-                    raise AppError(
-                        status_code=409,
-                        error_code="CONFLICT",
-                        message=_integrity_error_reason(exc),
-                    ) from exc
-            else:
-                raise AppError(
-                    status_code=409,
-                    error_code="CONFLICT",
-                    message="Email already belongs to another user",
-                )
+        await self._raise_if_onboard_email_owned_by_other_user(
+            db, email=candidate, user_id=int(user.user_id)
+        )
 
         try:
             updated = await self._repository.update_user_partial(
@@ -2573,15 +2597,38 @@ class UsersService:
         create_data: dict,
     ) -> tuple[User, bool]:
         existing = await self.resolve_user_by_phone(db, phone)
-        if existing is None and email is not None:
-            existing = await self._repository.get_user_by_email(db, email)
+        email_candidate = patch_data.get("email")
+        if email_candidate is not None:
+            email_candidate = str(email_candidate).strip() or None
+        elif email is not None:
+            email_candidate = str(email).strip() or None
 
         if existing is None:
+            if email_candidate is not None:
+                owner = await self._repository.get_user_by_email(db, email_candidate)
+                if owner is not None:
+                    raise AppError(
+                        status_code=409,
+                        error_code="CONFLICT",
+                        message=_onboard_email_attached_message(owner),
+                    )
             user = User(**normalize_new_user_create_dict(create_data))
             user = await self._repository.create_user(db, user)
             return user, True
 
-        user = await self._repository.patch_missing_fields(db, user=existing, data=patch_data)
+        if email_candidate is not None:
+            await self._raise_if_onboard_email_owned_by_other_user(
+                db, email=email_candidate, user_id=int(existing.user_id)
+            )
+        profile_update = _non_null_profile_fields(patch_data)
+        if profile_update:
+            user = await self._repository.update_user_partial(
+                db, int(existing.user_id), profile_update
+            )
+            if user is None:
+                user = existing
+        else:
+            user = existing
         return user, False
 
     async def _resolve_blood_cabin_name_for_notify(
@@ -2716,7 +2763,7 @@ class UsersService:
         """B2C onboarding.
 
         Creates a new engagement for this user.
-        When ``payload.user_id`` is set, loads that user and skips personal-field create/patch.
+        When ``payload.user_id`` is set, loads that user and applies non-null personal fields from the payload.
         """
 
         onboarded_by_user_id = payload.user_id is not None
@@ -2725,25 +2772,39 @@ class UsersService:
             user = await self._repository.get_user_by_id(db, int(payload.user_id))
             if user is None:
                 raise AppError(status_code=404, error_code="USER_NOT_FOUND", message="User does not exist")
-            if not user.is_participant:
-                user.is_participant = True
-                db.add(user)
-                await db.flush()
             created = False
+            email = str(payload.email) if payload.email is not None else None
             from modules.engagements.participant_location import (
                 address_profile_update_from_onboard_payload,
                 onboard_payload_has_address,
             )
 
+            profile_update = _non_null_profile_fields(
+                {
+                    "first_name": payload.first_name,
+                    "last_name": payload.last_name,
+                    "age": payload.age,
+                    "email": email,
+                    "date_of_birth": payload.dob,
+                    "gender": payload.gender,
+                }
+            )
             if onboard_payload_has_address(payload):
-                profile_update = address_profile_update_from_onboard_payload(payload)
-                if profile_update:
-                    updated = await self._repository.update_user_partial(
-                        db, user.user_id, profile_update
-                    )
-                    if updated is not None:
-                        user = updated
-                    await self._sync_default_address_from_user(db, user)
+                profile_update.update(address_profile_update_from_onboard_payload(payload))
+
+            profile_update["is_participant"] = True
+            if email is not None:
+                await self._raise_if_onboard_email_owned_by_other_user(
+                    db, email=email, user_id=int(user.user_id)
+                )
+            if profile_update:
+                updated = await self._repository.update_user_partial(
+                    db, user.user_id, profile_update
+                )
+                if updated is not None:
+                    user = updated
+            if onboard_payload_has_address(payload):
+                await self._sync_default_address_from_user(db, user)
         else:
             email = str(payload.email) if payload.email is not None else None
 
@@ -3303,58 +3364,6 @@ class UsersService:
             create_data=create_data,
         )
 
-        # Age, email, and address fields: always overwrite when provided (even if already set).
-        # If email is owned by a sub-profile of this user, reclaim it (alias the sub first).
-        # Unrelated owners → 409; IntegrityError → 409 (never raw 500).
-        if email is not None:
-            owner = await self._repository.get_user_by_email(db, email)
-            if owner is not None and int(owner.user_id) != int(user.user_id):
-                if owner.parent_id is not None and int(owner.parent_id) == int(user.user_id):
-                    try:
-                        alias = await self._allocate_plus_alias_email(db, email)
-                        await self._repository.update_user_partial(
-                            db, int(owner.user_id), {"email": alias}
-                        )
-                    except IntegrityError as exc:
-                        raise AppError(
-                            status_code=409,
-                            error_code="CONFLICT",
-                            message=_integrity_error_reason(exc),
-                        ) from exc
-                else:
-                    raise AppError(
-                        status_code=409,
-                        error_code="CONFLICT",
-                        message="Email already belongs to another user",
-                    )
-
-        profile_update = {
-            key: value
-            for key, value in {
-                "age": payload.age,
-                "email": email,
-                "address": payload.address,
-                "pin_code": payload.pincode,
-                "city": payload.city,
-                "state": payload.state,
-                "country": payload.country,
-            }.items()
-            if value is not None
-        }
-        if profile_update:
-            try:
-                updated = await self._repository.update_user_partial(
-                    db, user.user_id, profile_update
-                )
-            except IntegrityError as exc:
-                raise AppError(
-                    status_code=409,
-                    error_code="CONFLICT",
-                    message=_integrity_error_reason(exc),
-                ) from exc
-            if updated is not None:
-                user = updated
-
         await self._sync_default_address_from_user(db, user)
 
         validated_department = await self._engagements_service.resolve_participant_department_for_engagement(
@@ -3845,41 +3854,30 @@ class UsersService:
         phone = str(member.phone).strip()
         existing = await self.resolve_user_by_phone(db, phone)
         if existing is not None:
-            if int(existing.parent_id or 0) == int(booker.user_id):
-                patch = {
-                    key: value
-                    for key, value in {
-                        "first_name": first_name,
-                        "last_name": last_name,
-                        "age": member.age,
-                        "date_of_birth": member.dob,
-                        "gender": member.gender,
-                        "city": member.city,
-                    }.items()
-                    if value is not None
+            member_email = str(member.email) if member.email is not None else None
+            patch = _non_null_profile_fields(
+                {
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "age": member.age,
+                    "date_of_birth": member.dob,
+                    "gender": member.gender,
+                    "city": member.city,
+                    "email": member_email,
+                    "is_participant": True,
                 }
-                if patch:
-                    updated = await self._repository.patch_missing_fields(db, user=existing, data=patch)
-                    if updated is not None:
-                        existing = updated
-                if member.email is not None:
-                    existing = await self._apply_email_if_different(
-                        db, existing, str(member.email)
-                    )
-                if not existing.is_participant:
-                    existing.is_participant = True
-                    db.add(existing)
-                    await db.flush()
-                existing = await self._apply_family_member_location_from_payload(
-                    db, existing, member
+            )
+            if member_email is not None:
+                await self._raise_if_onboard_email_owned_by_other_user(
+                    db, email=member_email, user_id=int(existing.user_id)
                 )
-                return existing, False
-
-            if member.email is not None:
-                existing = await self._apply_email_if_different(
-                    db, existing, str(member.email)
+            if patch:
+                updated = await self._repository.update_user_partial(
+                    db, int(existing.user_id), patch
                 )
-            if not existing.is_participant:
+                if updated is not None:
+                    existing = updated
+            elif not existing.is_participant:
                 existing.is_participant = True
                 db.add(existing)
                 await db.flush()
@@ -3889,6 +3887,14 @@ class UsersService:
             return existing, False
 
         email_to_use = str(member.email) if member.email is not None else None
+        if email_to_use is not None:
+            owner = await self._repository.get_user_by_email(db, email_to_use)
+            if owner is not None:
+                raise AppError(
+                    status_code=409,
+                    error_code="CONFLICT",
+                    message=_onboard_email_attached_message(owner),
+                )
         if email_to_use is None:
             if not booker.email or "@" not in booker.email:
                 raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")

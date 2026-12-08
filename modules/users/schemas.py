@@ -314,9 +314,9 @@ class BookBloodTestBatchRequest(BaseModel):
 class PublicUserOnboardRequest(BaseModel):
     """Payload for B2C onboarding.
 
-    When ``user_id`` is provided, personal profile fields are optional and ignored;
-    the existing user is loaded from the database. Without ``user_id``, ``age`` and
-    ``phone`` remain required (create / get-or-create by phone).
+    When ``user_id`` is provided, the existing user is loaded and any non-null personal
+    fields in the payload overwrite stored values. Without ``user_id``, ``age`` and
+    ``phone`` remain required (create / get-or-create by phone only).
     """
 
     user_id: PositiveIntId | None = None

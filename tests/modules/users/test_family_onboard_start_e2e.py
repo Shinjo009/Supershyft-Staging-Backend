@@ -534,6 +534,7 @@ async def test_family_onboard_start_rejects_booker_email_owned_by_other_user(
     )
     assert response.status_code == 409
     assert response.json().get("error_code") == "CONFLICT"
+    assert "****1071" in response.json()["message"]
 
     after_count = (
         await test_db_session.execute(text("SELECT COUNT(*) FROM engagement_participants"))
@@ -549,7 +550,7 @@ async def test_family_onboard_start_rejects_booker_email_owned_by_other_user(
 
 
 @pytest.mark.asyncio
-async def test_family_onboard_start_booker_reclaims_email_from_own_sub(
+async def test_family_onboard_start_rejects_booker_email_on_own_sub(
     async_client, test_db_session
 ):
     await seed_family_onboard_platform_defaults(test_db_session)
@@ -575,23 +576,23 @@ async def test_family_onboard_start_booker_reclaims_email_from_own_sub(
             member_phone="9000101082",
         ),
     )
-    assert response.status_code == 200
-    assert response.json()["data"]["booker_user_id"] == 91080
+    assert response.status_code == 409
+    assert response.json().get("error_code") == "CONFLICT"
+    assert "****1081" in response.json()["message"]
 
     booker_row = (
         await test_db_session.execute(
             text("SELECT email FROM users WHERE user_id = 91080"),
         )
     ).first()
-    assert booker_row.email == "reclaim.target@example.com"
+    assert booker_row.email == "parent.reclaim@example.com"
 
     sub_row = (
         await test_db_session.execute(
             text("SELECT email FROM users WHERE user_id = 91081"),
         )
     ).first()
-    assert sub_row.email.startswith("reclaim.target+")
-    assert sub_row.email.endswith("@example.com")
+    assert sub_row.email == "reclaim.target@example.com"
 
 
 @pytest.mark.asyncio

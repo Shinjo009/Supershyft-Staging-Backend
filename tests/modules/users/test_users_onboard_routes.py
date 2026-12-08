@@ -183,7 +183,7 @@ async def test_public_onboard_by_unknown_user_id_returns_404(async_client, test_
 
 
 @pytest.mark.asyncio
-async def test_public_onboard_updates_only_missing_fields(async_client, test_db_session):
+async def test_public_onboard_overwrites_existing_profile_fields(async_client, test_db_session):
     # Seed active assessment package used by B2C onboarding.
     await test_db_session.execute(
         text(
@@ -226,9 +226,55 @@ async def test_public_onboard_updates_only_missing_fields(async_client, test_db_
         text("SELECT first_name, last_name, city FROM users WHERE user_id = 2001")
     )
     row = result.first()
-    assert row.first_name == "Existing"  # not overwritten
-    assert row.last_name == "NewLast"  # filled
-    assert row.city == "Pune"  # filled
+    assert row.first_name == "NewFirst"
+    assert row.last_name == "NewLast"
+    assert row.city == "Pune"
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_new_phone_existing_email_returns_409(async_client, test_db_session):
+    await test_db_session.execute(
+        text(
+            "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
+            "VALUES (1, 'PK1', 'Package', 1) ON CONFLICT (package_id) DO NOTHING"
+        )
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO diagnostic_package (diagnostic_package_id, reference_id, package_name, status) "
+            "VALUES (1, 'REF1', 'Diag Package', 1) ON CONFLICT (diagnostic_package_id) DO NOTHING"
+        )
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO users (user_id, first_name, age, phone, email, status) "
+            "VALUES (2201, 'EmailOwner', 30, '8888888888', 'taken.pub@example.com', 1)"
+        )
+    )
+    await test_db_session.commit()
+
+    before_count = (
+        await test_db_session.execute(text("SELECT COUNT(*) FROM users WHERE phone = '9999999999'"))
+    ).scalar()
+
+    payload = {
+        "age": 31,
+        "first_name": "New",
+        "last_name": "User",
+        "email": "taken.pub@example.com",
+        "phone": "9999999999",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "CONFLICT"
+    assert "****8888" in response.json()["message"]
+
+    after_count = (
+        await test_db_session.execute(text("SELECT COUNT(*) FROM users WHERE phone = '9999999999'"))
+    ).scalar()
+    assert int(after_count or 0) == int(before_count or 0)
 
 
 @pytest.mark.asyncio
@@ -764,7 +810,7 @@ async def test_engagement_onboard_overwrites_existing_age_and_email(async_client
 
     payload = {
         "age": 35,
-        "first_name": "Existing",
+        "first_name": "Renamed",
         "phone": "7777777778",
         "email": "new@example.com",
         "blood_collection_date": "2026-02-01",
@@ -776,16 +822,17 @@ async def test_engagement_onboard_overwrites_existing_age_and_email(async_client
 
     row = (
         await test_db_session.execute(
-            text("SELECT age, email FROM users WHERE user_id = 2102")
+            text("SELECT first_name, age, email FROM users WHERE user_id = 2102")
         )
     ).first()
+    assert row.first_name == "Renamed"
     assert row.age == 35
     assert row.email == "new@example.com"
 
 
 @pytest.mark.asyncio
-async def test_engagement_onboard_reclaims_email_from_own_sub_profile(async_client, test_db_session):
-    """When email is on a sub-profile of the phone-matched primary, reclaim it and alias the sub."""
+async def test_engagement_onboard_rejects_email_on_own_sub_profile(async_client, test_db_session):
+    """Email on a sub-profile of another user must not be reassigned during onboard."""
     await _seed_onboard_packages(test_db_session)
     await test_db_session.execute(
         text(
@@ -833,7 +880,9 @@ async def test_engagement_onboard_reclaims_email_from_own_sub_profile(async_clie
     }
 
     response = await async_client.post("/users/code/ENGSUBEM/onboard", json=payload)
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409, response.text
+    assert response.json()["error_code"] == "CONFLICT"
+    assert "****7779" in response.json()["message"]
 
     primary = (
         await test_db_session.execute(
@@ -845,8 +894,8 @@ async def test_engagement_onboard_reclaims_email_from_own_sub_profile(async_clie
             text("SELECT email FROM users WHERE user_id = 2104")
         )
     ).first()
-    assert primary.email == "target@example.com"
-    assert re.fullmatch(r"target\+\d{4}@example\.com", child.email)
+    assert primary.email == "primary-old@example.com"
+    assert child.email == "target@example.com"
 
 
 @pytest.mark.asyncio
@@ -902,7 +951,7 @@ async def test_engagement_onboard_email_owned_by_unrelated_user_returns_409(asyn
     assert response.status_code == 409
     body = response.json()
     assert body["error_code"] == "CONFLICT"
-    assert "email" in body["message"].lower()
+    assert "****7781" in body["message"]
 
     phone_user = (
         await test_db_session.execute(
