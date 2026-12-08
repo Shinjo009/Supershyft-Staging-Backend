@@ -96,6 +96,7 @@ async def test_checklist_template_rejects_xss_description(async_client, test_db_
 @pytest.mark.asyncio
 async def test_public_onboard_rejects_invalid_person_name(async_client):
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "phone": "8103946120",
         "first_name": _INVALID_NAME,
@@ -110,6 +111,7 @@ async def test_public_onboard_rejects_invalid_person_name(async_client):
 @pytest.mark.asyncio
 async def test_public_onboard_rejects_invalid_pincode(async_client):
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "phone": "8103946121",
         "first_name": "Rahul",
@@ -125,6 +127,7 @@ async def test_public_onboard_rejects_invalid_pincode(async_client):
 @pytest.mark.asyncio
 async def test_public_onboard_rejects_xss_in_address(async_client):
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "phone": "8103946122",
         "first_name": "Rahul",
@@ -141,7 +144,7 @@ async def test_public_onboard_rejects_xss_in_address(async_client):
 async def test_verify_otp_rejects_non_digit_otp(async_client):
     response = await async_client.post(
         "/auth/verify-otp",
-        json={"phone": "8103946123", "otp": "abcd", "email": None},
+        json={"phone": "8103946123", "otp": "abcd", "email": None, "privacypolicy_termsandconditions_consent": True},
     )
     assert response.status_code in (400, 422)
 

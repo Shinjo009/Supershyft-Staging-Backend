@@ -137,6 +137,7 @@ def _onboard_payload(**overrides):
         "city": "BLR",
         "blood_collection_date": "2026-02-01",
         "blood_collection_time_slot": "10:00",
+        "privacypolicy_termsandconditions_consent": True,
         "participant_department": "hr",
         "participant_blood_group": "O+",
     }

@@ -8,6 +8,7 @@ from sqlalchemy import text
 async def test_onboard_is_idempotent_for_assessment_instance(async_client, test_db_session):
     """B2C onboarding uses platform default assessment package from seed, not ad-hoc package rows."""
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Idem",
         "phone": "7777700000",

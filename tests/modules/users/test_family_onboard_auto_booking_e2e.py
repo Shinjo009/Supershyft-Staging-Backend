@@ -19,6 +19,7 @@ from tests.modules.users.family_onboard_helpers import (
 )
 
 _FAMILY_ONBOARD_WITH_SLOT = {
+    "privacypolicy_termsandconditions_consent": True,
     "booker": {
         "name": "Adi Kumar",
         "phone": "9000100301",

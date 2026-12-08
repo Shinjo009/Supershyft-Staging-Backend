@@ -114,6 +114,7 @@ def _base_onboard_payload(**overrides):
         "engagement_type": "bio_ai",
         "blood_collection_date": "2026-02-01",
         "blood_collection_time_slot": "10:00",
+        "privacypolicy_termsandconditions_consent": True,
     }
     payload.update(overrides)
     return payload

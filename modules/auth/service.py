@@ -209,6 +209,10 @@ class AuthService:
 
     _DONTSENDOTP_SUFFIX = "dontsendotp"
 
+    @staticmethod
+    def _consent_captured(user: User) -> bool:
+        return bool(getattr(user, "privacypolicy_termsandconditions_consent", False))
+
     async def send_otp(
         self,
         db: AsyncSession,
@@ -218,7 +222,7 @@ class AuthService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
-    ) -> tuple[int, OtpDelivery | None]:
+    ) -> tuple[int, OtpDelivery | None, bool]:
         skip_send = False
         service_key: str | None = None
 
@@ -266,7 +270,7 @@ class AuthService:
             session_id=created.session_id,
         )
 
-        return created.session_id, delivery
+        return created.session_id, delivery, self._consent_captured(user)
 
     async def send_otp_for_user_id(
         self,
@@ -397,7 +401,7 @@ class AuthService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
-    ) -> tuple[int, list[OtpDelivery]]:
+    ) -> tuple[int, list[OtpDelivery], bool]:
         user = await self._resolve_user_for_resend(db, phone=phone, email=email)
 
         otp = str(secrets.randbelow(1_000_000)).zfill(6)
@@ -429,7 +433,7 @@ class AuthService:
             session_id=created.session_id,
         )
 
-        return created.session_id, deliveries
+        return created.session_id, deliveries, self._consent_captured(user)
 
     async def deliver_otp_via_notifications(
         self,
@@ -494,6 +498,7 @@ class AuthService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
+        privacypolicy_termsandconditions_consent: bool | None = None,
     ) -> tuple[int, TokenPair]:
         if phone is not None:
             phone_candidates = self._phone_lookup_candidates(phone)
@@ -503,6 +508,14 @@ class AuthService:
             user = await self._resolve_user_for_otp_by_email(db, email or "")
         if user is None:
             raise AppError(status_code=401, error_code="AUTH_FAILED", message="Authentication failed")
+
+        if not self._consent_captured(user):
+            if privacypolicy_termsandconditions_consent is not True:
+                raise AppError(
+                    status_code=400,
+                    error_code="INVALID_INPUT",
+                    message="privacypolicy_termsandconditions_consent is required and must be true",
+                )
 
         session = await self._repository.get_latest_otp_session(db, user.user_id)
         if session is None:
@@ -536,6 +549,10 @@ class AuthService:
             session.failed_attempts = getattr(session, "failed_attempts", 0) + 1
             await db.flush()
             raise AppError(status_code=401, error_code="AUTH_FAILED", message="Invalid OTP")
+
+        if not self._consent_captured(user) and privacypolicy_termsandconditions_consent is True:
+            user.privacypolicy_termsandconditions_consent = True
+            await db.flush()
 
         # Store session_id before deletion for audit log
         session_id_for_audit = session.session_id

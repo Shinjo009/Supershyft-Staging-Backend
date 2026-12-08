@@ -710,6 +710,7 @@ class UsersService:
             city=data.city,
             phone=phone_to_use,
             email=email_to_use,
+            privacypolicy_termsandconditions_consent=True,
         )
         created = await self._repository.create_sub_profile(db, current_user, sub_data)
         if created is None:
@@ -1940,6 +1941,7 @@ class UsersService:
                 "referred_by": payload.referred_by,
                 "is_participant": payload.is_participant,
                 "status": (payload.status or "active"),
+                "privacypolicy_termsandconditions_consent": True,
             }
         )
         user = User(**create_data)
@@ -2576,12 +2578,22 @@ class UsersService:
         if existing is None and email is not None:
             existing = await self._repository.get_user_by_email(db, email)
 
+        consent = create_data.get("privacypolicy_termsandconditions_consent")
+        if consent is None:
+            consent = patch_data.get("privacypolicy_termsandconditions_consent")
+
         if existing is None:
+            if "privacypolicy_termsandconditions_consent" not in create_data and consent is not None:
+                create_data = {**create_data, "privacypolicy_termsandconditions_consent": consent}
             user = User(**normalize_new_user_create_dict(create_data))
             user = await self._repository.create_user(db, user)
             return user, True
 
         user = await self._repository.patch_missing_fields(db, user=existing, data=patch_data)
+        if consent is True and not bool(getattr(user, "privacypolicy_termsandconditions_consent", False)):
+            user.privacypolicy_termsandconditions_consent = True
+            db.add(user)
+            await db.flush()
         return user, False
 
     async def _resolve_blood_cabin_name_for_notify(
@@ -2725,8 +2737,11 @@ class UsersService:
             user = await self._repository.get_user_by_id(db, int(payload.user_id))
             if user is None:
                 raise AppError(status_code=404, error_code="USER_NOT_FOUND", message="User does not exist")
-            if not user.is_participant:
+            if not user.is_participant or not bool(
+                getattr(user, "privacypolicy_termsandconditions_consent", False)
+            ):
                 user.is_participant = True
+                user.privacypolicy_termsandconditions_consent = True
                 db.add(user)
                 await db.flush()
             created = False
@@ -2759,6 +2774,7 @@ class UsersService:
                 "city": payload.city,
                 "state": payload.state,
                 "country": payload.country,
+                "privacypolicy_termsandconditions_consent": True,
             }
 
             create_data = {
@@ -3112,6 +3128,7 @@ class UsersService:
             country=payload.country,
             engagement_type="vifc",
             questionnaire=payload.questionnaire,
+            privacypolicy_termsandconditions_consent=True,
         )
         onboard = await self.public_onboard_user(
             db,
@@ -3285,6 +3302,7 @@ class UsersService:
             "city": payload.city,
             "state": payload.state,
             "country": payload.country,
+            "privacypolicy_termsandconditions_consent": True,
         }
 
         create_data = {
@@ -3844,8 +3862,11 @@ class UsersService:
                     existing = await self._apply_email_if_different(
                         db, existing, str(member.email)
                     )
-                if not existing.is_participant:
+                if not existing.is_participant or not bool(
+                    getattr(existing, "privacypolicy_termsandconditions_consent", False)
+                ):
                     existing.is_participant = True
+                    existing.privacypolicy_termsandconditions_consent = True
                     db.add(existing)
                     await db.flush()
                 return existing, False
@@ -3854,8 +3875,11 @@ class UsersService:
                 existing = await self._apply_email_if_different(
                     db, existing, str(member.email)
                 )
-            if not existing.is_participant:
+            if not existing.is_participant or not bool(
+                getattr(existing, "privacypolicy_termsandconditions_consent", False)
+            ):
                 existing.is_participant = True
+                existing.privacypolicy_termsandconditions_consent = True
                 db.add(existing)
                 await db.flush()
             return existing, False
@@ -3876,11 +3900,13 @@ class UsersService:
             city=member.city,
             phone=phone,
             email=email_to_use,
+            privacypolicy_termsandconditions_consent=True,
         )
         created_user = await self._repository.create_sub_profile(db, booker, sub_data)
         if created_user is None:
             raise AppError(status_code=409, error_code="CONFLICT", message="Unable to create profile")
         created_user.is_participant = True
+        created_user.privacypolicy_termsandconditions_consent = True
         db.add(created_user)
         await db.flush()
         return created_user, True
@@ -4066,6 +4092,7 @@ class UsersService:
                 "last_name": booker_last,
                 "email": booker_email,
                 "is_participant": True,
+                "privacypolicy_termsandconditions_consent": True,
             },
             create_data={
                 "first_name": booker_first,
@@ -4076,6 +4103,7 @@ class UsersService:
                 "referred_by": None,
                 "is_participant": True,
                 "status": "active",
+                "privacypolicy_termsandconditions_consent": True,
             },
         )
         if booker.parent_id is not None:

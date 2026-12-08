@@ -113,7 +113,7 @@ async def test_send_and_verify_otp_accepts_thailand_plus66(async_client, test_db
 
     verify = await async_client.post(
         "/auth/verify-otp",
-        json={"phone": "+66961275269", "otp": otp},
+        json={"phone": "+66961275269", "otp": otp, "privacypolicy_termsandconditions_consent": True},
     )
     assert verify.status_code == 200
     assert verify.json()["data"]["user_id"] == 1016
@@ -162,7 +162,7 @@ async def test_send_and_verify_otp_sub_profile_with_unique_phone(async_client, t
 
     verify = await async_client.post(
         "/auth/verify-otp",
-        json={"phone": "6100000002", "otp": otp},
+        json={"phone": "6100000002", "otp": otp, "privacypolicy_termsandconditions_consent": True},
     )
     assert verify.status_code == 200
     assert verify.json()["data"]["user_id"] == 9202
@@ -196,7 +196,7 @@ async def test_send_and_verify_otp_shared_phone_authenticates_parent(async_clien
     otp = async_client._transport.app.state.capturing_notifications_service.last_otp
     verify = await async_client.post(
         "/auth/verify-otp",
-        json={"phone": "6100000003", "otp": otp},
+        json={"phone": "6100000003", "otp": otp, "privacypolicy_termsandconditions_consent": True},
     )
     assert verify.status_code == 200
     assert verify.json()["data"]["user_id"] == 9203
@@ -223,7 +223,7 @@ async def test_send_and_verify_otp_accepts_plus91_and_local_forms(async_client, 
 
     verify = await async_client.post(
         "/auth/verify-otp",
-        json={"phone": "+918103946120", "otp": otp},
+        json={"phone": "+918103946120", "otp": otp, "privacypolicy_termsandconditions_consent": True},
     )
     assert verify.status_code == 200
     assert verify.json()["data"]["user_id"] == 9301
@@ -278,7 +278,7 @@ async def test_verify_otp_issues_tokens_and_consumes_session(async_client, test_
 
     verify = await async_client.post(
         "/auth/verify-otp",
-        json={"phone": "8888888888", "otp": otp},
+        json={"phone": "8888888888", "otp": otp, "privacypolicy_termsandconditions_consent": True},
     )
 
     assert verify.status_code == 200
@@ -302,7 +302,7 @@ async def test_verify_otp_issues_tokens_and_consumes_session(async_client, test_
     # OTP must be single use.
     should_fail = await async_client.post(
         "/auth/verify-otp",
-        json={"phone": "8888888888", "otp": otp},
+        json={"phone": "8888888888", "otp": otp, "privacypolicy_termsandconditions_consent": True},
     )
     assert should_fail.status_code == 401
 
@@ -318,7 +318,7 @@ async def test_refresh_token_rotates_refresh_token(async_client, test_db_session
     otp = async_client._transport.app.state.capturing_notifications_service.last_otp
     assert otp is not None
 
-    verify = await async_client.post("/auth/verify-otp", json={"phone": "7777777777", "otp": otp})
+    verify = await async_client.post("/auth/verify-otp", json={"phone": "7777777777", "otp": otp, "privacypolicy_termsandconditions_consent": True})
     refresh_token = verify.json()["data"]["tokens"]["refresh_token"]
 
     refreshed = await async_client.post("/auth/refresh-token", json={"refresh_token": refresh_token})
@@ -349,7 +349,7 @@ async def test_logout_invalidates_refresh_token(async_client, test_db_session):
     otp = async_client._transport.app.state.capturing_notifications_service.last_otp
     assert otp is not None
 
-    verify = await async_client.post("/auth/verify-otp", json={"phone": "6666666666", "otp": otp})
+    verify = await async_client.post("/auth/verify-otp", json={"phone": "6666666666", "otp": otp, "privacypolicy_termsandconditions_consent": True})
     refresh_token = verify.json()["data"]["tokens"]["refresh_token"]
 
     out = await async_client.post("/auth/logout", json={"refresh_token": refresh_token})
@@ -419,7 +419,7 @@ async def test_send_and_verify_otp_via_email(async_client, test_db_session):
 
     verify = await async_client.post(
         "/auth/verify-otp",
-        json={"email": "user9402@example.com", "otp": otp},
+        json={"email": "user9402@example.com", "otp": otp, "privacypolicy_termsandconditions_consent": True},
     )
     assert verify.status_code == 200
     assert verify.json()["data"]["user_id"] == 9402
@@ -697,3 +697,100 @@ async def test_send_otp_returns_before_slow_delivery(async_client, test_db_sessi
     assert elapsed < 0.25
     assert capture.last_dispatch is not None
     assert capture.last_dispatch["service_key"] == "whatapi-otp"
+
+
+@pytest.mark.asyncio
+async def test_send_otp_includes_consent_captured_flag(async_client, test_db_session):
+    test_db_session.add(
+        User(
+            user_id=1091,
+            age=30,
+            phone="7000001091",
+            status="active",
+            privacypolicy_termsandconditions_consent=False,
+        )
+    )
+    test_db_session.add(
+        User(
+            user_id=1092,
+            age=30,
+            phone="7000001092",
+            status="active",
+            privacypolicy_termsandconditions_consent=True,
+        )
+    )
+    await test_db_session.commit()
+
+    false_resp = await async_client.post("/auth/send-otp", json={"phone": "7000001091"})
+    assert false_resp.status_code == 200
+    assert false_resp.json()["data"]["is_privacypolicy_termsandconditions_consent_captured"] is False
+
+    true_resp = await async_client.post("/auth/send-otp", json={"phone": "7000001092"})
+    assert true_resp.status_code == 200
+    assert true_resp.json()["data"]["is_privacypolicy_termsandconditions_consent_captured"] is True
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_requires_consent_when_not_captured(async_client, test_db_session):
+    test_db_session.add(
+        User(
+            user_id=1093,
+            age=30,
+            phone="7000001093",
+            status="active",
+            privacypolicy_termsandconditions_consent=False,
+        )
+    )
+    await test_db_session.commit()
+
+    send = await async_client.post("/auth/send-otp", json={"phone": "7000001093"})
+    assert send.status_code == 200
+    otp = async_client._transport.app.state.capturing_notifications_service.last_otp
+    assert otp is not None
+
+    missing = await async_client.post(
+        "/auth/verify-otp",
+        json={"phone": "7000001093", "otp": otp},
+    )
+    assert missing.status_code == 400
+    assert missing.json()["error_code"] == "INVALID_INPUT"
+
+    ok = await async_client.post(
+        "/auth/verify-otp",
+        json={
+            "phone": "7000001093",
+            "otp": otp,
+            "privacypolicy_termsandconditions_consent": True,
+        },
+    )
+    assert ok.status_code == 200
+    user = (
+        await test_db_session.execute(select(User).where(User.user_id == 1093))
+    ).scalar_one()
+    assert user.privacypolicy_termsandconditions_consent is True
+
+
+@pytest.mark.asyncio
+async def test_verify_otp_skips_consent_when_already_captured(async_client, test_db_session):
+    test_db_session.add(
+        User(
+            user_id=1094,
+            age=30,
+            phone="7000001094",
+            status="active",
+            privacypolicy_termsandconditions_consent=True,
+        )
+    )
+    await test_db_session.commit()
+
+    send = await async_client.post("/auth/send-otp", json={"phone": "7000001094"})
+    assert send.status_code == 200
+    otp = async_client._transport.app.state.capturing_notifications_service.last_otp
+    assert otp is not None
+
+    verify = await async_client.post(
+        "/auth/verify-otp",
+        json={"phone": "7000001094", "otp": otp},
+    )
+    assert verify.status_code == 200
+    assert verify.json()["data"]["user_id"] == 1094

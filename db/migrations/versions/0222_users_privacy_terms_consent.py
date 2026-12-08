@@ -1,0 +1,46 @@
+"""Add users.privacypolicy_termsandconditions_consent.
+
+Revision ID: 0222_users_privacy_terms_consent
+Revises: 0221_booking_fulfillment_status
+"""
+
+from __future__ import annotations
+
+import sqlalchemy as sa
+from alembic import op
+from sqlalchemy import inspect
+
+revision = "0222_users_privacy_terms_consent"
+down_revision = "0221_booking_fulfillment_status"
+branch_labels = None
+depends_on = None
+
+
+def _column_exists(inspector: sa.Inspector, table_name: str, column_name: str) -> bool:
+    if table_name not in inspector.get_table_names():
+        return False
+    return any(col["name"] == column_name for col in inspector.get_columns(table_name))
+
+
+def upgrade() -> None:
+    connection = op.get_bind()
+    inspector = inspect(connection)
+
+    if not _column_exists(inspector, "users", "privacypolicy_termsandconditions_consent"):
+        op.add_column(
+            "users",
+            sa.Column(
+                "privacypolicy_termsandconditions_consent",
+                sa.Boolean(),
+                nullable=False,
+                server_default=sa.text("false"),
+            ),
+        )
+
+
+def downgrade() -> None:
+    connection = op.get_bind()
+    inspector = inspect(connection)
+
+    if _column_exists(inspector, "users", "privacypolicy_termsandconditions_consent"):
+        op.drop_column("users", "privacypolicy_termsandconditions_consent")

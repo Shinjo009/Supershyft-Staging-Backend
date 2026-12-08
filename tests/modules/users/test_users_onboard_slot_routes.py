@@ -180,6 +180,7 @@ async def _create_slot_engagement(
 
 def _onboard_payload(*, phone: str, slot: str = "09:00", cabin: str = "blood_test_cabin_1", date: str = "2026-08-20") -> dict:
     return {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "On",
         "last_name": "Board",

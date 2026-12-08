@@ -8,6 +8,7 @@ from modules.users.schemas import FamilyOnboardStartRequest, FamilyOnboardVerify
 
 def test_family_onboard_requires_unique_member_phones():
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "booker": {"name": "Adi", "phone": "9000000001", "email": "a@example.com", "age": 35},
         "members": [
             {
@@ -34,6 +35,7 @@ def test_family_onboard_requires_unique_member_phones():
 
 def test_family_onboard_requires_blood_fields_for_bio_ai():
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "booker": {"name": "Adi", "phone": "9000000001", "email": "a@example.com", "age": 35},
         "members": [
             {
@@ -51,6 +53,7 @@ def test_family_onboard_requires_blood_fields_for_bio_ai():
 
 def test_family_onboard_rejects_underage_member():
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "booker": {"name": "Adi Kumar", "phone": "9000000001", "email": "a@example.com", "age": 35},
         "members": [
             {
@@ -69,6 +72,7 @@ def test_family_onboard_rejects_underage_member():
 
 def test_family_onboard_accepts_valid_payload():
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "booker": {"name": "Adi Kumar", "phone": "9000000001", "email": "a@example.com", "age": 35},
         "members": [
             {
