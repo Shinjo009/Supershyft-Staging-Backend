@@ -153,7 +153,7 @@ async def regenerate_engagement_bio_ai_pdfs(
                 continue
 
             try:
-                await regenerate_permanent_bio_ai_report_url(
+                regenerated_result = await regenerate_permanent_bio_ai_report_url(
                     db,
                     assessment_instance_id=instance_id,
                     report_url=canonical_report_url,
@@ -177,6 +177,18 @@ async def regenerate_engagement_bio_ai_pdfs(
                     exc,
                 )
                 continue
+
+            if regenerated_result.s3_key:
+                from modules.reports.report_timestamps import set_bioai_report_s3_key
+                from modules.reports.repository import ReportsRepository
+
+                ihr = await ReportsRepository().get_individual_report_by_assessment(
+                    db,
+                    assessment_instance_id=instance_id,
+                )
+                if ihr is not None:
+                    set_bioai_report_s3_key(ihr, regenerated_result.s3_key)
+                    await db.flush()
 
             await db.commit()
             regenerated += 1

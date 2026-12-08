@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from datetime import date, time, timedelta
 from unittest.mock import AsyncMock
 
@@ -296,7 +297,7 @@ async def test_load_bioai_reports_recovers_with_default_bp_when_vitals_missing(
         return {"file": "https://example.com/bioai.pdf", "record_id": record_id}
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/vitals-recovery"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/vitals-recovery")
 
     push_calls: list[dict] = []
 
@@ -443,7 +444,7 @@ async def test_load_bioai_reports_pushes_incomplete_modules_before_report(
     monkeypatch.setattr(sync_service, "_push_category_to_metsights", _fake_vitals_push)
     monkeypatch.setattr(
         "modules.notifications.load_bioai_reports.register_permanent_bio_ai_report_url",
-        AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/modules"),
+        AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/modules")),
     )
 
     result = await load_bioai_reports(

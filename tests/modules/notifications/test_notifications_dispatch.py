@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from datetime import date, timedelta
 
 import pytest
@@ -180,6 +181,15 @@ async def test_dispatch_fetches_bio_ai_report_when_cache_missing(
 
     deliver_calls: list[dict] = []
     patch_service_direct_deliver(monkeypatch, deliver_calls)
+
+    async def _fake_get_report(self, *, record_id: str, assessment_type_code: str | None = None):
+        return {"status": True, "data": {"reports": {"ok": True}}}
+
+    async def _fake_register(*args, **kwargs):
+        return BioAiPermanentReportResult(
+            report_url="https://bio-ai-reports.supershyft.com/r/FETCH-ME-BIOAI"
+        )
+
     monkeypatch.setattr(
         "modules.metsights.service.MetsightsService.get_report",
         _fake_get_report,
@@ -1221,7 +1231,7 @@ async def test_prepare_reports_refreshes_journey_instances(
         return {"record_id": record_id}
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/PREPARE-BIOAI"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/PREPARE-BIOAI")
 
     monkeypatch.setattr(
         "modules.metsights.service.MetsightsService.get_report",
@@ -1320,7 +1330,7 @@ async def test_prepare_reports_dual_report_uses_single_ihr_row(
         return {"record_id": record_id}
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/DUAL-REPORT"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/DUAL-REPORT")
 
     monkeypatch.setattr(
         "modules.reports.blood_report_resolver.resolve_healthians_booking_id",
@@ -1404,7 +1414,7 @@ async def test_bio_ai_resolver_registers_via_bio_ai_reports(test_db_session, mon
         return {"record_id": record_id}
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/registered-slug"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/registered-slug")
 
     metsights_service = MetsightsService(client=MetsightsClient())
     metsights_service.get_report = _fake_get_report  # type: ignore[method-assign]

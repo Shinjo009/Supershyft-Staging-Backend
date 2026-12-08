@@ -126,7 +126,7 @@ async def regenerate_participant_bio_ai_report(
     ihr.report_url = report_url
     await db.flush()
 
-    refreshed_url = await regenerate_permanent_bio_ai_report_url(
+    regenerated = await regenerate_permanent_bio_ai_report_url(
         db,
         assessment_instance_id=instance_id,
         report_url=report_url,
@@ -134,11 +134,19 @@ async def regenerate_participant_bio_ai_report(
         user_id=int(user_id),
         assessment_date_source="engagement",
     )
-    ihr.report_url = refreshed_url
+    from modules.reports.report_timestamps import (
+        set_bioai_report_s3_key,
+        set_bioai_report_url,
+    )
+
+    set_bioai_report_url(ihr, regenerated.report_url)
+    if regenerated.s3_key:
+        set_bioai_report_s3_key(ihr, regenerated.s3_key)
     await db.flush()
 
     return {
         "assessment_instance_id": instance_id,
         "metsights_record_id": record_id,
-        "report_url": refreshed_url,
+        "report_url": regenerated.report_url,
+        "report_s3_key": regenerated.s3_key,
     }

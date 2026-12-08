@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 
 from modules.bioai_report.pdf_registration import (
+    BioAiPermanentReportResult,
     _generate_bioreport_payload,
     bioreport_pdf_sync_request_payload,
     apply_assessment_date_override,
@@ -215,15 +216,18 @@ async def test_regenerate_permanent_bio_ai_report_url_calls_client(monkeypatch):
         fake_tracked,
     )
 
-    url = await regenerate_permanent_bio_ai_report_url(
+    result = await regenerate_permanent_bio_ai_report_url(
         db=None,
         assessment_instance_id=42,
         report_url="https://bio-ai-reports.supershyft.com/r/existing-slug",
         engagement_id=7,
         user_id=9,
+        bio_report_service=object(),
         bio_ai_reports_client=FakeClient(),
     )
-    assert url == "https://bio-ai-reports.supershyft.com/r/existing-slug"
+    assert isinstance(result, BioAiPermanentReportResult)
+    assert result.report_url == "https://bio-ai-reports.supershyft.com/r/existing-slug"
+    assert result.s3_key is None  # JSON fallback path (no PDF methods on FakeClient)
     assert captured["slug"] == "existing-slug"
     assert bioreport_regenerate_endpoint() in captured["api_urls"]
 
@@ -248,14 +252,15 @@ async def test_register_permanent_bio_ai_report_url_reuses_existing_without_api_
         _fake_lookup,
     )
 
-    url = await register_permanent_bio_ai_report_url(
+    result = await register_permanent_bio_ai_report_url(
         test_db_session,
         assessment_instance_id=99001,
         engagement_id=99001,
         user_id=99001,
         bio_ai_reports_client=FakeClient(),
     )
-    assert url == "https://bio-ai-reports.supershyft.com/r/original-slug"
+    assert isinstance(result, BioAiPermanentReportResult)
+    assert result.report_url == "https://bio-ai-reports.supershyft.com/r/original-slug"
     assert register_called["count"] == 0
 
 
@@ -528,15 +533,16 @@ async def test_regenerate_preserves_original_assessment_date(monkeypatch, test_d
         fake_tracked,
     )
 
-    url = await regenerate_permanent_bio_ai_report_url(
+    result = await regenerate_permanent_bio_ai_report_url(
         test_db_session,
         assessment_instance_id=assessment_id,
         report_url="https://bio-ai-reports.supershyft.com/r/existing-slug",
         engagement_id=99006,
         user_id=99006,
+        bio_report_service=object(),
         bio_ai_reports_client=FakeClient(),
     )
-    assert url == "https://bio-ai-reports.supershyft.com/r/existing-slug"
+    assert result.report_url == "https://bio-ai-reports.supershyft.com/r/existing-slug"
     payload = captured["payload"]
     assert payload["patient"]["assessment_date"] == original_date
     assert payload["executive_summary"]["assessment_date"] == original_date
@@ -591,6 +597,7 @@ async def test_regenerate_engagement_date_source_uses_camp_collection_date(monke
         report_url="https://bio-ai-reports.supershyft.com/r/camp-slug",
         engagement_id=99007,
         user_id=99007,
+        bio_report_service=object(),
         bio_ai_reports_client=FakeClient(),
         assessment_date_source="engagement",
     )

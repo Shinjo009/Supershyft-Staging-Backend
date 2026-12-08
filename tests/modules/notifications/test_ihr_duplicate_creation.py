@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from datetime import date, time, timedelta
 from unittest.mock import AsyncMock
 
@@ -206,7 +207,7 @@ async def test_concurrent_style_load_bioai_does_not_create_second_row(
 
     monkeypatch.setattr(
         "modules.notifications.load_bioai_reports.register_permanent_bio_ai_report_url",
-        AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/BioDupSlug1xxxxxxxxx"),
+        AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/BioDupSlug1xxxxxxxxx")),
     )
 
     async def _tracked_call(*_a, operation=None, **_k):

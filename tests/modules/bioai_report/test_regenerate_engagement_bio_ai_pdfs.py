@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from datetime import date, time, timedelta
 from unittest.mock import AsyncMock
 
@@ -169,7 +170,7 @@ async def test_regenerate_engagement_calls_pdf_regenerate(test_db_session, monke
         report_url="https://bio-ai-reports.supershyft.com/r/keep-slug",
     )
     regenerate_mock = AsyncMock(
-        return_value="https://bio-ai-reports.supershyft.com/r/keep-slug"
+        return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/keep-slug")
     )
     monkeypatch.setattr(
         "modules.bioai_report.regenerate_engagement_bio_ai_pdfs.regenerate_permanent_bio_ai_report_url",

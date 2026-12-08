@@ -614,7 +614,7 @@ async def load_bioai_reports(
                         slug_url = (canonical_url or existing_report_url or "").strip()
                         if is_bio_ai_reports_permanent_url(slug_url):
                             try:
-                                refreshed = await regenerate_permanent_bio_ai_report_url(
+                                regenerated = await regenerate_permanent_bio_ai_report_url(
                                     db,
                                     assessment_instance_id=instance_id,
                                     report_url=slug_url,
@@ -628,7 +628,14 @@ async def load_bioai_reports(
                                     engagement_id=engagement_id,
                                     instance_id=instance_id,
                                 )
-                                ihr.report_url = refreshed
+                                from modules.reports.report_timestamps import (
+                                    set_bioai_report_s3_key,
+                                    set_bioai_report_url,
+                                )
+
+                                set_bioai_report_url(ihr, regenerated.report_url)
+                                if regenerated.s3_key:
+                                    set_bioai_report_s3_key(ihr, regenerated.s3_key)
                                 await db.flush()
                                 await db.commit()
                                 loaded += 1
@@ -735,14 +742,17 @@ async def load_bioai_reports(
                         reports = fetched_reports
                         await db.flush()
 
+                    fetched_s3_key: str | None = None
                     if report_url is None:
                         try:
-                            fetched_url = await register_permanent_bio_ai_report_url(
+                            registration = await register_permanent_bio_ai_report_url(
                                 db,
                                 assessment_instance_id=instance_id,
                                 engagement_id=engagement_id,
                                 user_id=user_id,
                             )
+                            fetched_url = registration.report_url
+                            fetched_s3_key = registration.s3_key
                             if (
                                 fetched_url
                                 and is_bio_ai_reports_permanent_url(fetched_url)
@@ -750,13 +760,16 @@ async def load_bioai_reports(
                                     (existing_report_url or "").strip()
                                 )
                             ):
-                                fetched_url = await regenerate_permanent_bio_ai_report_url(
+                                regenerated = await regenerate_permanent_bio_ai_report_url(
                                     db,
                                     assessment_instance_id=instance_id,
                                     report_url=fetched_url.strip(),
                                     engagement_id=engagement_id,
                                     user_id=user_id,
                                 )
+                                fetched_url = regenerated.report_url
+                                if regenerated.s3_key:
+                                    fetched_s3_key = regenerated.s3_key
                         except Exception as exc:
                             logger.warning(
                                 "bio-ai-reports registration failed for instance=%s: %s",
@@ -764,6 +777,7 @@ async def load_bioai_reports(
                                 exc,
                             )
                             fetched_url = None
+                            fetched_s3_key = None
 
                     if fetched_reports is None and fetched_url is None:
                         skipped += 1
@@ -785,8 +799,15 @@ async def load_bioai_reports(
                         ihr.reports = fetched_reports
                         reports = fetched_reports
                     if fetched_url is not None:
-                        ihr.report_url = fetched_url
+                        from modules.reports.report_timestamps import (
+                            set_bioai_report_s3_key,
+                            set_bioai_report_url,
+                        )
+
+                        set_bioai_report_url(ihr, fetched_url)
                         report_url = fetched_url
+                        if fetched_s3_key:
+                            set_bioai_report_s3_key(ihr, fetched_s3_key)
                     await db.flush()
                     await db.commit()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from datetime import date, time, timedelta
 from unittest.mock import AsyncMock
 
@@ -220,7 +221,7 @@ async def test_regenerate_updates_reports_without_changing_report_url(test_db_se
     async def _fake_report(*, record_id: str, assessment_type_code: str | None):
         return {"record_id": record_id, "refreshed": True}
 
-    regenerate_mock = AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/keep-slug")
+    regenerate_mock = AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/keep-slug"))
     monkeypatch.setattr(metsights_service, "get_blood_parameters", _fake_blood_params)
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
     monkeypatch.setattr(
@@ -341,7 +342,7 @@ async def test_regenerate_retries_vitals_push_after_default_bp_draft(test_db_ses
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
     monkeypatch.setattr(
         "modules.notifications.regenerate_bioai_reports.regenerate_permanent_bio_ai_report_url",
-        AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/test-slug"),
+        AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/test-slug")),
     )
     monkeypatch.setattr(
         "modules.notifications.regenerate_bioai_reports._metsights_category_keys_for_package",
@@ -408,7 +409,7 @@ async def test_regenerate_essentials_drafts_vitals_bp_before_push(test_db_sessio
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
     monkeypatch.setattr(
         "modules.notifications.regenerate_bioai_reports.regenerate_permanent_bio_ai_report_url",
-        AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/essentials-slug"),
+        AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/essentials-slug")),
     )
     monkeypatch.setattr(
         "modules.notifications.regenerate_bioai_reports._metsights_category_keys_for_package",
@@ -462,7 +463,7 @@ async def test_regenerate_skips_advanced_blood_push_failure_and_continues(
     async def _fake_report(*, record_id: str, assessment_type_code: str | None):
         return {"record_id": record_id, "refreshed": True}
 
-    regenerate_mock = AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/test-slug")
+    regenerate_mock = AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/test-slug"))
     monkeypatch.setattr(metsights_service, "get_blood_parameters", _fake_blood_params)
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
     monkeypatch.setattr(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from unittest.mock import AsyncMock
 
 import pytest
@@ -124,7 +125,7 @@ async def test_load_essentials_loads_without_vitals_when_report_ready(
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
     monkeypatch.setattr(
         "modules.notifications.load_bioai_reports.register_permanent_bio_ai_report_url",
-        AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/essentials"),
+        AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/essentials")),
     )
     monkeypatch.setattr(sync_service, "_push_category_to_metsights", push_mock)
 

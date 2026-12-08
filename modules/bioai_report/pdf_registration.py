@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Literal
 
@@ -14,7 +15,7 @@ from core.exceptions import AppError
 from modules.assessments.models import AssessmentInstance
 from modules.audit.cron_sync_logging import tracked_integration_call
 from modules.audit.models import IntegrationSyncLog
-from modules.bioai_report.client import BioAiReportsClient
+from modules.bioai_report.client import BioAiPdfResult, BioAiReportsClient
 from modules.bioai_report.report_engine.services.report_service import BioReportService
 from modules.engagements.models import EngagementParticipant
 from modules.reports.repository import ReportsRepository
@@ -23,6 +24,15 @@ logger = logging.getLogger(__name__)
 
 _PROVIDER = "bio_ai_reports"
 _BIO_AI_TYPE_CODES = frozenset({"1", "2"})
+
+
+@dataclass(frozen=True)
+class BioAiPermanentReportResult:
+    """Legacy permanent URL plus optional private S3 object key."""
+
+    report_url: str
+    s3_key: str | None = None
+    slug: str | None = None
 
 
 def is_bio_ai_assessment_type(assessment_type_code: str | None) -> bool:
@@ -38,14 +48,76 @@ def bioreport_register_endpoint() -> str:
     return f"{base}/api/reports"
 
 
+def bioreport_register_pdf_endpoint() -> str:
+    base = (settings.BIO_AI_REPORTS_BASE_URL or "").strip().rstrip("/")
+    return f"{base}/api/reports/pdf"
+
+
 def bioreport_regenerate_endpoint() -> str:
     base = (settings.BIO_AI_REPORTS_BASE_URL or "").strip().rstrip("/")
     return f"{base}/api/reports/regenerate"
 
 
+def bioreport_regenerate_pdf_endpoint() -> str:
+    base = (settings.BIO_AI_REPORTS_BASE_URL or "").strip().rstrip("/")
+    return f"{base}/api/reports/pdf/regenerate"
+
+
 def bioreport_gift_card_endpoint() -> str:
     base = (settings.BIO_AI_REPORTS_BASE_URL or "").strip().rstrip("/")
     return f"{base}/api/cards"
+
+
+def bioai_s3_key_for_slug(slug: str) -> str:
+    """Stable private S3 object key for a bio-ai-reports slug."""
+    cleaned = (slug or "").strip()
+    if not cleaned:
+        raise ValueError("slug is required for Bio-AI S3 key")
+    return f"bioai/{cleaned}.pdf"
+
+
+def summarize_bioai_pdf_result(result: BioAiPdfResult) -> dict[str, Any]:
+    """Safe metadata for integration_sync_logs — never includes PDF bytes."""
+    return {
+        "slug": result.slug,
+        "report_url": result.report_url,
+        "pdf_bytes_length": len(result.pdf_bytes),
+    }
+
+
+def _legacy_report_url_for_slug(slug: str, *, report_url: str | None = None) -> str:
+    cleaned_url = (report_url or "").strip()
+    if cleaned_url and is_bio_ai_reports_permanent_url(cleaned_url):
+        return cleaned_url
+    base = (settings.BIO_AI_REPORTS_BASE_URL or "").strip().rstrip("/")
+    if not base:
+        raise AppError(
+            status_code=500,
+            error_code="CONFIG_ERROR",
+            message="BIO_AI_REPORTS_BASE_URL is not configured",
+        )
+    return f"{base}/r/{slug.strip()}"
+
+
+def _upload_bioai_pdf_bytes(pdf_bytes: bytes, *, slug: str) -> str | None:
+    """Best-effort private S3 upload. Failures return None (legacy URL still valid)."""
+    from modules.reports.report_s3_storage import ReportS3StorageError, upload_report_pdf
+
+    key = bioai_s3_key_for_slug(slug)
+    try:
+        return upload_report_pdf(pdf_bytes, key)
+    except (ReportS3StorageError, ValueError) as exc:
+        logger.warning(
+            "Bio-AI S3 upload failed for slug prefix; legacy URL remains available: %s",
+            type(exc).__name__,
+        )
+        return None
+    except Exception as exc:
+        logger.warning(
+            "Unexpected Bio-AI S3 upload failure; legacy URL remains available: %s",
+            type(exc).__name__,
+        )
+        return None
 
 
 def extract_slug_from_report_url(url: str | None) -> str | None:
@@ -154,6 +226,38 @@ async def lookup_existing_bio_ai_report_url(
             cached = (engagement_report.report_url or "").strip()
             if is_bio_ai_reports_permanent_url(cached):
                 return cached
+
+    return None
+
+
+async def lookup_existing_bio_ai_report_s3_key(
+    db: AsyncSession,
+    *,
+    user_id: int | None,
+    engagement_id: int | None,
+    assessment_instance_id: int,
+) -> str | None:
+    """Return a cached private Bio-AI S3 key without creating rows."""
+    repo = ReportsRepository()
+    assessment_report = await repo.get_individual_report_by_assessment(
+        db,
+        assessment_instance_id=assessment_instance_id,
+    )
+    if assessment_report is not None:
+        key = (assessment_report.report_s3_key or "").strip()
+        if key:
+            return key
+
+    if user_id is not None and engagement_id is not None:
+        engagement_report = await repo.get_individual_report_by_engagement(
+            db,
+            user_id=user_id,
+            engagement_id=engagement_id,
+        )
+        if engagement_report is not None:
+            key = (engagement_report.report_s3_key or "").strip()
+            if key:
+                return key
 
     return None
 
@@ -377,8 +481,8 @@ async def register_permanent_bio_ai_report_url(
     user_id: int | None = None,
     bio_report_service: BioReportService | None = None,
     bio_ai_reports_client: BioAiReportsClient | None = None,
-) -> str:
-    """Generate BioReport JSON and register a permanent PDF link."""
+) -> BioAiPermanentReportResult:
+    """Generate BioReport JSON, register a permanent PDF, and best-effort upload to S3."""
     service = bio_report_service
     if service is None:
         from modules.bioai_report.report_engine.api.dependencies import get_bioreport_service
@@ -394,7 +498,17 @@ async def register_permanent_bio_ai_report_url(
         assessment_instance_id=instance_id,
     )
     if existing_url:
-        return existing_url
+        existing_key = await lookup_existing_bio_ai_report_s3_key(
+            db,
+            user_id=user_id,
+            engagement_id=engagement_id,
+            assessment_instance_id=instance_id,
+        )
+        return BioAiPermanentReportResult(
+            report_url=existing_url,
+            s3_key=existing_key,
+            slug=extract_slug_from_report_url(existing_url),
+        )
 
     bioreport_payload: dict[str, Any] | None = None
 
@@ -424,13 +538,53 @@ async def register_permanent_bio_ai_report_url(
             message="BioReport generation returned an invalid payload",
         )
 
+    request_payload = bioreport_pdf_sync_request_payload(bioreport_payload)
+    pdf_holder: dict[str, BioAiPdfResult | None] = {"result": None}
+
+    async def _register_pdf_for_audit() -> dict[str, Any]:
+        # Capture bytes outside the audit wrapper; return metadata only.
+        pdf = await client.register_report_pdf(bioreport_payload)
+        pdf_holder["result"] = pdf
+        return summarize_bioai_pdf_result(pdf)
+
+    try:
+        await tracked_integration_call(
+            db,
+            provider=_PROVIDER,
+            api_url=bioreport_register_pdf_endpoint(),
+            engagement_id=engagement_id,
+            user_id=user_id,
+            request_payload=request_payload,
+            operation=_register_pdf_for_audit,
+            reraise=True,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Bio-AI PDF register failed; falling back to JSON URL endpoint: %s",
+            type(exc).__name__,
+        )
+        pdf_holder["result"] = None
+
+    pdf_result = pdf_holder["result"]
+    if pdf_result is not None:
+        report_url = _legacy_report_url_for_slug(
+            pdf_result.slug,
+            report_url=pdf_result.report_url,
+        )
+        s3_key = _upload_bioai_pdf_bytes(pdf_result.pdf_bytes, slug=pdf_result.slug)
+        return BioAiPermanentReportResult(
+            report_url=report_url,
+            s3_key=s3_key,
+            slug=pdf_result.slug,
+        )
+
     registration_response = await tracked_integration_call(
         db,
         provider=_PROVIDER,
         api_url=bioreport_register_endpoint(),
         engagement_id=engagement_id,
         user_id=user_id,
-        request_payload=bioreport_pdf_sync_request_payload(bioreport_payload),
+        request_payload=request_payload,
         operation=lambda: client.register_report(bioreport_payload),
         reraise=True,
     )
@@ -440,7 +594,12 @@ async def register_permanent_bio_ai_report_url(
             error_code="BIO_AI_REPORTS_ERROR",
             message="bio-ai-reports returned an invalid response",
         )
-    return extract_registered_report_url(registration_response)
+    report_url = extract_registered_report_url(registration_response)
+    return BioAiPermanentReportResult(
+        report_url=report_url,
+        s3_key=None,
+        slug=extract_slug_from_report_url(report_url),
+    )
 
 
 async def regenerate_permanent_bio_ai_report_url(
@@ -453,7 +612,7 @@ async def regenerate_permanent_bio_ai_report_url(
     bio_report_service: BioReportService | None = None,
     bio_ai_reports_client: BioAiReportsClient | None = None,
     assessment_date_source: Literal["original", "engagement"] = "original",
-) -> str:
+) -> BioAiPermanentReportResult:
     """Regenerate BioReport JSON and overwrite the PDF at an existing permanent slug."""
     slug = extract_slug_from_report_url(report_url)
     if not slug:
@@ -526,13 +685,55 @@ async def regenerate_permanent_bio_ai_report_url(
     if date_override:
         apply_assessment_date_override(bioreport_payload, date_override)
 
+    request_payload = bioreport_pdf_sync_request_payload(bioreport_payload, slug=slug)
+    pdf_holder: dict[str, BioAiPdfResult | None] = {"result": None}
+
+    async def _regenerate_pdf_for_audit() -> dict[str, Any]:
+        pdf = await client.regenerate_report_pdf(bioreport_payload, slug=slug)
+        if pdf.slug != slug:
+            raise AppError(
+                status_code=502,
+                error_code="BIO_AI_REPORTS_ERROR",
+                message="bio-ai-reports regenerate returned a different report slug",
+            )
+        pdf_holder["result"] = pdf
+        return summarize_bioai_pdf_result(pdf)
+
+    try:
+        await tracked_integration_call(
+            db,
+            provider=_PROVIDER,
+            api_url=bioreport_regenerate_pdf_endpoint(),
+            engagement_id=engagement_id,
+            user_id=user_id,
+            request_payload=request_payload,
+            operation=_regenerate_pdf_for_audit,
+            reraise=True,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Bio-AI PDF regenerate failed; falling back to JSON URL endpoint: %s",
+            type(exc).__name__,
+        )
+        pdf_holder["result"] = None
+
+    pdf_result = pdf_holder["result"]
+    if pdf_result is not None:
+        # Upload overwrites the stable key; do not clear an existing key on failure.
+        s3_key = _upload_bioai_pdf_bytes(pdf_result.pdf_bytes, slug=slug)
+        return BioAiPermanentReportResult(
+            report_url=existing_url,
+            s3_key=s3_key,
+            slug=slug,
+        )
+
     registration_response = await tracked_integration_call(
         db,
         provider=_PROVIDER,
         api_url=bioreport_regenerate_endpoint(),
         engagement_id=engagement_id,
         user_id=user_id,
-        request_payload=bioreport_pdf_sync_request_payload(bioreport_payload, slug=slug),
+        request_payload=request_payload,
         operation=lambda: client.regenerate_report(bioreport_payload, slug=slug),
         reraise=True,
     )
@@ -550,7 +751,12 @@ async def regenerate_permanent_bio_ai_report_url(
             error_code="BIO_AI_REPORTS_ERROR",
             message="bio-ai-reports regenerate returned a different report url",
         )
-    return existing_url
+    # JSON fallback succeeded; leave any existing S3 key untouched (s3_key=None).
+    return BioAiPermanentReportResult(
+        report_url=existing_url,
+        s3_key=None,
+        slug=slug,
+    )
 
 
 async def _generate_bioreport_payload(

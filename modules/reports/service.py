@@ -971,15 +971,21 @@ class ReportsService:
             engagement_id=int(assessment_instance.engagement_id),
         )
 
-        report_url = await register_permanent_bio_ai_report_url(
+        registration = await register_permanent_bio_ai_report_url(
             db,
             assessment_instance_id=assessment_id,
             engagement_id=int(assessment_instance.engagement_id) if assessment_instance.engagement_id else None,
             user_id=user_id,
         )
-        report_url = _BIO_AI_METSIGHTS_REPORT_URL_OVERRIDES.get(report_url, report_url)
+        report_url = _BIO_AI_METSIGHTS_REPORT_URL_OVERRIDES.get(
+            registration.report_url,
+            registration.report_url,
+        )
 
-        from modules.reports.report_timestamps import set_bioai_report_url
+        from modules.reports.report_timestamps import (
+            set_bioai_report_s3_key,
+            set_bioai_report_url,
+        )
 
         if existing_report is None:
             existing_report = await self._repository.get_or_create_individual_report_by_assessment(
@@ -988,11 +994,10 @@ class ReportsService:
                 engagement_id=int(assessment_instance.engagement_id),
                 assessment_instance_id=int(assessment_instance.assessment_instance_id),
             )
-            set_bioai_report_url(existing_report, report_url)
-            await self._repository.update_individual_report(db, existing_report)
-        else:
-            set_bioai_report_url(existing_report, report_url)
-            await self._repository.update_individual_report(db, existing_report)
+        set_bioai_report_url(existing_report, report_url)
+        if registration.s3_key:
+            set_bioai_report_s3_key(existing_report, registration.s3_key)
+        await self._repository.update_individual_report(db, existing_report)
 
         await self._require_audit_service().log_event(
             db,

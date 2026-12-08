@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 import json
 from datetime import date, time, timedelta
 
@@ -213,7 +214,7 @@ async def test_load_bioai_reports_creates_metsights_sync_logs(test_db_session, m
         return {"file": "https://example.com/bioai.pdf", "record_id": record_id}
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/testslug"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/testslug")
 
     monkeypatch.setattr(metsights_service, "get_blood_parameters", _fake_blood_params)
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
@@ -260,7 +261,7 @@ async def test_load_bioai_reports_sends_notifications_when_configured(test_db_se
         return {"file": "https://example.com/bioai.pdf"}
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/testslug"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/testslug")
 
     monkeypatch.setattr(metsights_service, "get_blood_parameters", _fake_blood_params)
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
@@ -313,7 +314,7 @@ async def test_load_bioai_reports_send_notifications_false_never_dispatches(
         return {"file": "https://example.com/bioai.pdf"}
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/testslug"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/testslug")
 
     monkeypatch.setattr(metsights_service, "get_blood_parameters", _fake_blood_params)
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)

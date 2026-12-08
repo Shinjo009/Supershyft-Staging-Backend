@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from unittest.mock import AsyncMock
 
 import pytest
@@ -36,7 +37,7 @@ async def test_load_bioai_reports_skips_without_archived_blood_pdf(test_db_sessi
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
     monkeypatch.setattr(
         "modules.notifications.load_bioai_reports.register_permanent_bio_ai_report_url",
-        AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/gate-test"),
+        AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/gate-test")),
     )
 
     result = await load_bioai_reports(
@@ -81,7 +82,7 @@ async def test_load_bioai_reports_loads_when_archived_blood_pdf_present(
     monkeypatch.setattr(metsights_service, "get_report", _fake_report)
     monkeypatch.setattr(
         "modules.notifications.load_bioai_reports.register_permanent_bio_ai_report_url",
-        AsyncMock(return_value="https://bio-ai-reports.supershyft.com/r/gate-test"),
+        AsyncMock(return_value=BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/gate-test")),
     )
 
     result = await load_bioai_reports(

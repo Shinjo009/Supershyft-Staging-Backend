@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from modules.bioai_report.pdf_registration import BioAiPermanentReportResult
 from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
@@ -734,7 +735,7 @@ async def test_get_bio_ai_pdf_fetches_and_caches_on_miss(
     )
 
     async def _fake_register(*args, **kwargs):
-        return "https://bio-ai-reports.supershyft.com/r/PDFMISS02slug"
+        return BioAiPermanentReportResult(report_url="https://bio-ai-reports.supershyft.com/r/PDFMISS02slug")
 
     monkeypatch.setattr(
         "modules.reports.service.register_permanent_bio_ai_report_url",

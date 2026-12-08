@@ -160,18 +160,23 @@ async def resolve_bio_ai_report_url(
         await repo.update_individual_report(db, target)
         await db.flush()
 
-    fetched_url = await register_permanent_bio_ai_report_url(
+    registration = await register_permanent_bio_ai_report_url(
         db,
         assessment_instance_id=assessment_instance_id,
         engagement_id=engagement_id,
         user_id=user_id,
     )
 
-    report_url = _normalize_report_url(fetched_url)
+    report_url = _normalize_report_url(registration.report_url)
 
-    from modules.reports.report_timestamps import set_bioai_report_url
+    from modules.reports.report_timestamps import (
+        set_bioai_report_s3_key,
+        set_bioai_report_url,
+    )
 
     set_bioai_report_url(target, report_url)
+    if registration.s3_key:
+        set_bioai_report_s3_key(target, registration.s3_key)
     if target.assessment_instance_id is None:
         target.assessment_instance_id = assessment_instance_id
     await repo.update_individual_report(db, target)
