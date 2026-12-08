@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
@@ -370,18 +370,20 @@ async def _seed_upcoming_slot_pbb(
     slot_time: time,
     cabin: str | None = None,
     booking_id: str | None = None,
+    collected_at: datetime | None = None,
 ) -> None:
-    test_db_session.add(
-        ParticipantBloodBooking(
-            engagement_participant_id=participant_id,
-            collection_date=slot_date,
-            collection_time=slot_time,
-            collection_cabin=cabin,
-            booking_id=booking_id,
-            relation=BloodBookingRelation.primary.value,
-            status=BloodBookingStatus.active.value,
-        )
-    )
+    row_kwargs: dict = {
+        "engagement_participant_id": participant_id,
+        "collection_date": slot_date,
+        "collection_time": slot_time,
+        "collection_cabin": cabin,
+        "booking_id": booking_id,
+        "relation": BloodBookingRelation.primary.value,
+        "status": BloodBookingStatus.active.value,
+    }
+    if collected_at is not None:
+        row_kwargs["collected_at"] = collected_at
+    test_db_session.add(ParticipantBloodBooking(**row_kwargs))
     await test_db_session.commit()
 
 
@@ -397,6 +399,74 @@ async def test_upcoming_slot_empty(async_client, test_db_session):
     data = response.json()["data"]
     assert data["has_scheduled_slot"] is False
     assert data["slots"] == []
+
+
+@pytest.mark.asyncio
+async def test_upcoming_slot_is_sample_collected_from_collected_at(
+    async_client, test_db_session
+):
+    slot_date = date.today() + timedelta(days=32)
+    user = User(user_id=99011, age=30, phone="990110000000", status="active", first_name="Collected")
+    test_db_session.add(user)
+    await test_db_session.flush()
+
+    for engagement_id, code, participant_id, booking_id, collected_at in (
+        (
+            990111,
+            "UPCOMING-COLLECTED-99011",
+            990111,
+            "21433700001",
+            datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc),
+        ),
+        (
+            990112,
+            "UPCOMING-NOT-COLLECTED-99011",
+            990112,
+            "21433700002",
+            None,
+        ),
+    ):
+        test_db_session.add(
+            Engagement(
+                engagement_id=engagement_id,
+                engagement_name=f"Slot {code}",
+                organization_id=None,
+                engagement_code=code,
+                city="BLR",
+                slot_duration=30,
+                blood_collection_type=BloodCollectionType.home_collection,
+                start_date=slot_date,
+                end_date=slot_date,
+                status="running",
+            )
+        )
+        await test_db_session.flush()
+        test_db_session.add(
+            EngagementParticipant(
+                engagement_participant_id=participant_id,
+                engagement_id=engagement_id,
+                user_id=99011,
+                booked_by_user_id=99011,
+            )
+        )
+        await test_db_session.flush()
+        await _seed_upcoming_slot_pbb(
+            test_db_session,
+            participant_id=participant_id,
+            slot_date=slot_date,
+            slot_time=time(11, 0),
+            booking_id=booking_id,
+            collected_at=collected_at,
+        )
+
+    response = await async_client.get("/users/me/upcoming-slot", headers=_auth_header(99011))
+    assert response.status_code == 200
+    by_code = {
+        item["engagement"]["engagement_code"]: item["slot"]["is_sample_collected"]
+        for item in response.json()["data"]["slots"]
+    }
+    assert by_code["UPCOMING-COLLECTED-99011"] is True
+    assert by_code["UPCOMING-NOT-COLLECTED-99011"] is False
 
 
 @pytest.mark.asyncio

@@ -532,7 +532,7 @@ class UsersRepository:
             select(
                 curr_pbb.c.collection_time.label("slot_start_time"),
                 curr_pbb.c.collection_date.label("engagement_date"),
-                curr_pbb.c.booking_id.label("booking_id"),
+                curr_pbb.c.collected_at.label("collected_at"),
                 curr_pbb.c.collection_cabin.label("blood_collection_cabin"),
                 Engagement.engagement_id.label("engagement_id"),
                 Engagement.engagement_type.label("engagement_type"),

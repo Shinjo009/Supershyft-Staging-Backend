@@ -191,7 +191,7 @@ class UpcomingSlotTiming(BaseModel):
     slot_start_time: str
     slot_end_time: str
     engagement_date: date
-    is_booked: bool
+    is_sample_collected: bool
     cabin: str | None = None
 
 

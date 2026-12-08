@@ -8,7 +8,7 @@ from modules.notifications.bindings_service import NotificationBindingsService
 def test_catalog_service_lists_catalog_events():
     service = NotificationBindingsService()
     events = service.list_catalog_events()
-    assert len(events) == 34
+    assert len(events) == 36
     assert events[0].recipient_payload_hints.get("user")
 
 

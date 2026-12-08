@@ -68,6 +68,7 @@ class NotificationEngine:
         notification_ids: list[int] = []
         participant_details = context.get("participant_details")
         session_details = context.get("session_details")
+        consultation = context.get("consultation")
         otp = context.get("otp")
         assessment_instance_id = context.get("assessment_instance_id")
         external_link = context.get("external_link")
@@ -171,19 +172,18 @@ class NotificationEngine:
                             assessment_instance_id=assessment_instance_id,
                             external_link=ext_link,
                         )
+                        updates: dict = {}
                         if session_details is not None:
                             if isinstance(session_details, SessionDetails):
-                                payload = payload.model_copy(
-                                    update={"session_details": session_details}
-                                )
+                                updates["session_details"] = session_details
                             elif isinstance(session_details, dict):
-                                payload = payload.model_copy(
-                                    update={
-                                        "session_details": SessionDetails.model_validate(
-                                            session_details
-                                        )
-                                    }
+                                updates["session_details"] = SessionDetails.model_validate(
+                                    session_details
                                 )
+                        if isinstance(consultation, dict) and consultation:
+                            updates["consultation"] = consultation
+                        if updates:
+                            payload = payload.model_copy(update=updates)
                         result = await self._notifications_service.dispatch(db, payload=payload)
                         nid = result.get("notification_id")
                         if nid is not None:
@@ -202,6 +202,7 @@ class NotificationEngine:
                                 if isinstance(session_details, SessionDetails)
                                 else None
                             ),
+                            consultation=consultation if isinstance(consultation, dict) else None,
                         )
                         nid = result.get("notification_id")
                         if nid is not None:

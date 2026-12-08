@@ -432,6 +432,9 @@ class NotificationsService:
             if session_details is not None:
                 member["session_details"] = session_details.model_dump(mode="json", exclude_none=True)
 
+            if isinstance(payload.consultation, dict) and payload.consultation:
+                member["consultation"] = dict(payload.consultation)
+
             if svc.require_external_link:
                 member["external_link"] = external_link_value
 
@@ -476,6 +479,7 @@ class NotificationsService:
         event_code: str | None = None,
         participant_details: dict | None = None,
         session_details: SessionDetails | None = None,
+        consultation: dict | None = None,
     ) -> dict:
         """Dispatch a notification to raw contacts (no users table lookup).
 
@@ -543,6 +547,8 @@ class NotificationsService:
                 member["participant_details"] = participant_details
             if session_details is not None:
                 member["session_details"] = session_details.model_dump(mode="json", exclude_none=True)
+            if isinstance(consultation, dict) and consultation:
+                member["consultation"] = dict(consultation)
             if engagement_meta is not None:
                 member["engagement"] = merge_engagement_member_block(
                     engagement_meta,

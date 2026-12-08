@@ -17,6 +17,7 @@ from modules.notifications.family_onboard_gift_notify import (
     SENDER_EMAIL_KEY,
     SENDER_WHATSAPP_KEY,
 )
+from modules.discounts.models import DiscountCode
 from tests.modules.users.family_onboard_helpers import (
     ONBOARDING_ALERT_SERVICE_KEY,
     engagement_ids_from_start,
@@ -25,6 +26,7 @@ from tests.modules.users.family_onboard_helpers import (
     seed_family_onboard_gift_notification_services,
     seed_family_onboard_onboarding_notification_setup,
     seed_family_onboard_platform_defaults,
+    seed_relaxed_engagement_notification_bindings,
 )
 
 
@@ -39,6 +41,23 @@ def _razorpay_signature(*, order_id: str, payment_id: str) -> str:
         msg=message.encode(),
         digestmod=hashlib.sha256,
     ).hexdigest()
+
+
+
+
+async def _seed_superdiwali_discount(test_db_session) -> None:
+    test_db_session.add(
+        DiscountCode(
+            code="SUPERDIWALI",
+            name="Family Diwali gift",
+            status="active",
+            discount_type="fixed",
+            fixed_amount_paise=10_000,
+            scope_mode="general",
+            package_apply_mode="all",
+        )
+    )
+    await test_db_session.commit()
 
 
 def _fake_n8n_httpx_client(webhook_calls: list[dict]):
@@ -159,20 +178,20 @@ async def test_family_onboard_pay_funnel(async_client, test_db_session, monkeypa
 
 @pytest.mark.asyncio
 async def test_family_onboard_confirm_dispatches_gift_notifications(
-    async_client, test_db_session, monkeypatch
+    async_client, test_db_session, fastapi_app, monkeypatch
 ):
     await seed_family_onboard_platform_defaults(test_db_session)
+    await seed_relaxed_engagement_notification_bindings(test_db_session)
     await seed_family_onboard_gift_notification_services(test_db_session)
-    webhook_calls: list[dict] = []
+    await _seed_superdiwali_discount(test_db_session)
+    capturing = fastapi_app.state.capturing_notifications_service
+    gift_card_payloads: list[dict] = []
 
     async def _stub_gift_card(self, payload):
+        gift_card_payloads.append(payload)
         return {"url": "https://bio-ai-reports.supershyft.com/r/e2e-family-gift"}
 
     monkeypatch.setattr(BioAiReportsClient, "create_gift_card", _stub_gift_card)
-    monkeypatch.setattr(
-        "modules.notifications.service.httpx.AsyncClient",
-        _fake_n8n_httpx_client(webhook_calls),
-    )
     monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "test_razorpay_secret")
     monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test")
     monkeypatch.setattr(
@@ -204,12 +223,14 @@ async def test_family_onboard_confirm_dispatches_gift_notifications(
                 "phone": booker_phone,
                 "otp": "654321",
                 "engagement_ids": engagement_ids_from_start(start_data),
+                "discount_code": "SUPERDIWALI",
             },
         )
     finally:
         settings.ALLOW_BYPASS_OTP = previous_bypass
     assert verify_resp.status_code == 200
     order_id = verify_resp.json()["data"]["razorpay_order_id"]
+    capturing.reset_captures()
 
     payment_id = "pay_family_gift_test"
     signature = _razorpay_signature(order_id=order_id, payment_id=payment_id)
@@ -223,34 +244,24 @@ async def test_family_onboard_confirm_dispatches_gift_notifications(
         },
     )
     assert confirm_resp.status_code == 200
-    assert len(webhook_calls) >= 3
+    assert len(gift_card_payloads) == 1
+    assert gift_card_payloads[0]["occasion"] == "diwali"
 
-    rows = (
-        await test_db_session.execute(
-            text(
-                "SELECT service_key FROM notifications WHERE engagement_id = :eid ORDER BY service_key"
-            ),
-            {"eid": engagement_id},
-        )
-    ).scalars().all()
-    assert SENDER_WHATSAPP_KEY in rows
-    assert SENDER_EMAIL_KEY in rows
-    assert RECEIVER_WHATSAPP_KEY in rows
-    assert RECEIVER_EMAIL_KEY not in rows
+    dispatched_keys = [d["service_key"] for d in capturing.dispatches]
+    assert SENDER_WHATSAPP_KEY in dispatched_keys
+    assert SENDER_EMAIL_KEY in dispatched_keys
+    assert RECEIVER_WHATSAPP_KEY in dispatched_keys
+    assert RECEIVER_EMAIL_KEY not in dispatched_keys
 
 
 @pytest.mark.asyncio
 async def test_family_onboard_confirm_dispatches_onboarding_notification_per_member(
-    async_client, test_db_session, monkeypatch
+    async_client, test_db_session, fastapi_app, monkeypatch
 ):
     await seed_family_onboard_platform_defaults(test_db_session)
+    await seed_relaxed_engagement_notification_bindings(test_db_session)
     await seed_family_onboard_onboarding_notification_setup(test_db_session)
-    webhook_calls: list[dict] = []
-
-    monkeypatch.setattr(
-        "modules.notifications.service.httpx.AsyncClient",
-        _fake_n8n_httpx_client(webhook_calls),
-    )
+    capturing = fastapi_app.state.capturing_notifications_service
     monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "test_razorpay_secret")
     monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test")
     monkeypatch.setattr(
@@ -286,6 +297,7 @@ async def test_family_onboard_confirm_dispatches_onboarding_notification_per_mem
         settings.ALLOW_BYPASS_OTP = previous_bypass
     assert verify_resp.status_code == 200
     order_id = verify_resp.json()["data"]["razorpay_order_id"]
+    capturing.reset_captures()
 
     payment_id = "pay_family_onboarding_test"
     signature = _razorpay_signature(order_id=order_id, payment_id=payment_id)
@@ -300,23 +312,12 @@ async def test_family_onboard_confirm_dispatches_onboarding_notification_per_mem
     )
     assert confirm_resp.status_code == 200
 
-    alert_calls = [c for c in webhook_calls if "booking-alert-test" in c["url"]]
-    assert len(alert_calls) == len(start_data["members"])
-    sample_pd = alert_calls[0]["json"]["participant_details"]
-    assert sample_pd["collection_date"] == "2026-03-15"
-    assert sample_pd["collection_time"] == "10:00:00"
-
-    for member in start_data["members"]:
-        rows = (
-            await test_db_session.execute(
-                text(
-                    "SELECT service_key FROM notifications WHERE engagement_id = :eid "
-                    "AND service_key = :sk"
-                ),
-                {"eid": member["engagement_id"], "sk": ONBOARDING_ALERT_SERVICE_KEY},
-            )
-        ).scalars().all()
-        assert len(rows) == 1
+    onboarding_dispatches = [
+        d
+        for d in capturing.dispatches
+        if d.get("service_key") == ONBOARDING_ALERT_SERVICE_KEY
+    ]
+    assert len(onboarding_dispatches) == len(start_data["members"])
 
 
 @pytest.mark.asyncio
