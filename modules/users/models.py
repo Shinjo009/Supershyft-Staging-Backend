@@ -47,9 +47,7 @@ class User(Base):
     country = Column(String)
     referred_by = Column(String)
     is_participant = Column(Boolean)
-    privacypolicy_termsandconditions_consent = Column(
-        Boolean, nullable=False, default=False, server_default=text("false")
-    )
+    privacypolicy_termsandconditions_consent = Column(Boolean, nullable=True)
     status = Column(ActiveInactiveArchivedStatus, nullable=True)
     parent_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
     relationship = Column(

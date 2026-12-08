@@ -221,7 +221,7 @@ class SubProfileCreate(BaseModel):
     phone: OptionalPhoneStr = None
     email: Optional[EmailStr] = None
     city: OptionalCityStateCountry = None
-    privacypolicy_termsandconditions_consent: Literal[True]
+    privacypolicy_termsandconditions_consent: bool | None = None
 
     @validator("age")
     def age_must_be_valid(cls, v):
@@ -358,7 +358,7 @@ class PublicUserOnboardRequest(BaseModel):
 
     # Optional: category_key -> { responses: [{ question_id, answer }, ...] }
     questionnaire: Optional[dict[str, OnboardCategoryQuestionnaire]] = None
-    privacypolicy_termsandconditions_consent: Literal[True]
+    privacypolicy_termsandconditions_consent: bool | None = None
 
     @model_validator(mode="after")
     def require_personal_fields_without_user_id(self):
@@ -431,7 +431,7 @@ class EngagementUserOnboardRequest(BaseModel):
     city: OptionalCityStateCountry = None
     state: OptionalCityStateCountry = None
     country: OptionalCityStateCountry = None
-    privacypolicy_termsandconditions_consent: Literal[True]
+    privacypolicy_termsandconditions_consent: bool | None = None
 
     referred_by: OptionalEngagementCode = None
 
@@ -560,7 +560,7 @@ class FamilyOnboardStartRequest(BaseModel):
     booker: FamilyOnboardBookerPayload
     members: list[FamilyOnboardMemberPayload] = Field(..., min_length=1, max_length=10)
     discount_code: str | None = Field(default=None, max_length=64)
-    privacypolicy_termsandconditions_consent: Literal[True]
+    privacypolicy_termsandconditions_consent: bool | None = None
 
     @model_validator(mode="after")
     def unique_member_phones(self):
@@ -626,7 +626,7 @@ class VifcQuickStartRequest(BaseModel):
     city: OptionalCityStateCountry = None
     state: OptionalCityStateCountry = None
     country: OptionalCityStateCountry = None
-    privacypolicy_termsandconditions_consent: Literal[True]
+    privacypolicy_termsandconditions_consent: bool | None = None
 
     questionnaire: Optional[dict[str, OnboardCategoryQuestionnaire]] = None
 
@@ -695,7 +695,7 @@ class EmployeeCreateUserRequest(BaseModel):
     referred_by: OptionalEngagementCode = None
     is_participant: Optional[bool] = None
     status: StatusStr | None = "active"
-    privacypolicy_termsandconditions_consent: Literal[True]
+    privacypolicy_termsandconditions_consent: bool | None = None
 
     @validator("age", pre=True)
     def normalize_optional_age(cls, v):

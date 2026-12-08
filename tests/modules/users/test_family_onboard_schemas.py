@@ -90,6 +90,25 @@ def test_family_onboard_accepts_valid_payload():
     assert model.members[0].engagement_type == "bio_ai"
 
 
+def test_family_onboard_accepts_omitted_consent():
+    payload = {
+        "booker": {"name": "Adi Kumar", "phone": "9000000001", "email": "a@example.com", "age": 35},
+        "members": [
+            {
+                "name": "M1",
+                "phone": "9000000002",
+                "relation": "child",
+                "age": 28,
+                "engagement_type": "bio_ai",
+                "blood_collection_date": "2026-01-01",
+                "blood_collection_time_slot": "09:00",
+            },
+        ],
+    }
+    model = FamilyOnboardStartRequest.model_validate(payload)
+    assert model.privacypolicy_termsandconditions_consent is None
+
+
 def test_family_onboard_verify_pay_requires_engagement_ids():
     with pytest.raises(ValidationError):
         FamilyOnboardVerifyPayRequest.model_validate(

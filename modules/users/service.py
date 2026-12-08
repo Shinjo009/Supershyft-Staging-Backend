@@ -710,7 +710,7 @@ class UsersService:
             city=data.city,
             phone=phone_to_use,
             email=email_to_use,
-            privacypolicy_termsandconditions_consent=True,
+            privacypolicy_termsandconditions_consent=data.privacypolicy_termsandconditions_consent,
         )
         created = await self._repository.create_sub_profile(db, current_user, sub_data)
         if created is None:
@@ -1941,7 +1941,7 @@ class UsersService:
                 "referred_by": payload.referred_by,
                 "is_participant": payload.is_participant,
                 "status": (payload.status or "active"),
-                "privacypolicy_termsandconditions_consent": True,
+                "privacypolicy_termsandconditions_consent": payload.privacypolicy_termsandconditions_consent,
             }
         )
         user = User(**create_data)
@@ -2737,11 +2737,16 @@ class UsersService:
             user = await self._repository.get_user_by_id(db, int(payload.user_id))
             if user is None:
                 raise AppError(status_code=404, error_code="USER_NOT_FOUND", message="User does not exist")
-            if not user.is_participant or not bool(
+            dirty = False
+            if not user.is_participant:
+                user.is_participant = True
+                dirty = True
+            if payload.privacypolicy_termsandconditions_consent is True and not bool(
                 getattr(user, "privacypolicy_termsandconditions_consent", False)
             ):
-                user.is_participant = True
                 user.privacypolicy_termsandconditions_consent = True
+                dirty = True
+            if dirty:
                 db.add(user)
                 await db.flush()
             created = False
@@ -2774,7 +2779,7 @@ class UsersService:
                 "city": payload.city,
                 "state": payload.state,
                 "country": payload.country,
-                "privacypolicy_termsandconditions_consent": True,
+                "privacypolicy_termsandconditions_consent": payload.privacypolicy_termsandconditions_consent,
             }
 
             create_data = {
@@ -3025,6 +3030,7 @@ class UsersService:
         if (
             profile_id
             and self._metsights_service is not None
+            and assessment_instance is not None
             and not (assessment_instance.metsights_record_id or "").strip()
         ):
             try:
@@ -3086,7 +3092,11 @@ class UsersService:
                 source="public",
             )
 
-        mid = (assessment_instance.metsights_record_id or "").strip() or None
+        mid = (
+            (assessment_instance.metsights_record_id or "").strip() or None
+            if assessment_instance is not None
+            else None
+        )
         return UserOnboardResponse(
             user_id=user.user_id,
             created=created,
@@ -3094,7 +3104,11 @@ class UsersService:
             engagement_id=engagement.engagement_id,
             engagement_code=engagement.engagement_code,
             engagement_participant_id=time_slot.engagement_participant_id,
-            assessment_instance_id=int(assessment_instance.assessment_instance_id),
+            assessment_instance_id=(
+                int(assessment_instance.assessment_instance_id)
+                if assessment_instance is not None
+                else None
+            ),
             metsights_record_id=mid,
         )
 
@@ -3128,7 +3142,7 @@ class UsersService:
             country=payload.country,
             engagement_type="vifc",
             questionnaire=payload.questionnaire,
-            privacypolicy_termsandconditions_consent=True,
+            privacypolicy_termsandconditions_consent=payload.privacypolicy_termsandconditions_consent,
         )
         onboard = await self.public_onboard_user(
             db,
@@ -3302,7 +3316,7 @@ class UsersService:
             "city": payload.city,
             "state": payload.state,
             "country": payload.country,
-            "privacypolicy_termsandconditions_consent": True,
+            "privacypolicy_termsandconditions_consent": payload.privacypolicy_termsandconditions_consent,
         }
 
         create_data = {
@@ -3829,6 +3843,7 @@ class UsersService:
         *,
         booker: User,
         member: FamilyOnboardMemberPayload,
+        privacypolicy_termsandconditions_consent: bool | None = None,
     ) -> tuple[User, bool]:
         if booker.parent_id is not None:
             raise AppError(
@@ -3862,11 +3877,16 @@ class UsersService:
                     existing = await self._apply_email_if_different(
                         db, existing, str(member.email)
                     )
-                if not existing.is_participant or not bool(
+                dirty = False
+                if not existing.is_participant:
+                    existing.is_participant = True
+                    dirty = True
+                if privacypolicy_termsandconditions_consent is True and not bool(
                     getattr(existing, "privacypolicy_termsandconditions_consent", False)
                 ):
-                    existing.is_participant = True
                     existing.privacypolicy_termsandconditions_consent = True
+                    dirty = True
+                if dirty:
                     db.add(existing)
                     await db.flush()
                 return existing, False
@@ -3875,11 +3895,16 @@ class UsersService:
                 existing = await self._apply_email_if_different(
                     db, existing, str(member.email)
                 )
-            if not existing.is_participant or not bool(
+            dirty = False
+            if not existing.is_participant:
+                existing.is_participant = True
+                dirty = True
+            if privacypolicy_termsandconditions_consent is True and not bool(
                 getattr(existing, "privacypolicy_termsandconditions_consent", False)
             ):
-                existing.is_participant = True
                 existing.privacypolicy_termsandconditions_consent = True
+                dirty = True
+            if dirty:
                 db.add(existing)
                 await db.flush()
             return existing, False
@@ -3900,13 +3925,15 @@ class UsersService:
             city=member.city,
             phone=phone,
             email=email_to_use,
-            privacypolicy_termsandconditions_consent=True,
+            privacypolicy_termsandconditions_consent=privacypolicy_termsandconditions_consent,
         )
         created_user = await self._repository.create_sub_profile(db, booker, sub_data)
         if created_user is None:
             raise AppError(status_code=409, error_code="CONFLICT", message="Unable to create profile")
         created_user.is_participant = True
-        created_user.privacypolicy_termsandconditions_consent = True
+        created_user.privacypolicy_termsandconditions_consent = (
+            privacypolicy_termsandconditions_consent
+        )
         db.add(created_user)
         await db.flush()
         return created_user, True
@@ -4092,7 +4119,7 @@ class UsersService:
                 "last_name": booker_last,
                 "email": booker_email,
                 "is_participant": True,
-                "privacypolicy_termsandconditions_consent": True,
+                "privacypolicy_termsandconditions_consent": payload.privacypolicy_termsandconditions_consent,
             },
             create_data={
                 "first_name": booker_first,
@@ -4103,7 +4130,7 @@ class UsersService:
                 "referred_by": None,
                 "is_participant": True,
                 "status": "active",
-                "privacypolicy_termsandconditions_consent": True,
+                "privacypolicy_termsandconditions_consent": payload.privacypolicy_termsandconditions_consent,
             },
         )
         if booker.parent_id is not None:
@@ -4119,7 +4146,10 @@ class UsersService:
 
         for member in payload.members:
             member_user, sub_created = await self._get_or_create_sub_profile_for_booker(
-                db, booker=booker, member=member,
+                db,
+                booker=booker,
+                member=member,
+                privacypolicy_termsandconditions_consent=payload.privacypolicy_termsandconditions_consent,
             )
 
             engagement_type_code = await _resolve_onboard_engagement_type_code(

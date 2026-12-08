@@ -497,8 +497,8 @@ class UsersRepository:
             status="active",
             parent_id=parent_user.user_id,
             relationship=data.get("relationship"),
-            privacypolicy_termsandconditions_consent=bool(
-                data.get("privacypolicy_termsandconditions_consent", False)
+            privacypolicy_termsandconditions_consent=data.get(
+                "privacypolicy_termsandconditions_consent"
             ),
         )
         _stamp_new_user_timestamps(sub_profile)

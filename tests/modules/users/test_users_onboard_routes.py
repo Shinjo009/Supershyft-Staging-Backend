@@ -2189,3 +2189,150 @@ async def test_engagement_onboard_commits_before_metsights_sync_log(
     assert "metsights_sync_log" in call_order
     first_log_idx = call_order.index("metsights_sync_log")
     assert any(call_order[i] == "release" for i in range(first_log_idx))
+
+
+async def _seed_packages_for_consent_onboard(test_db_session) -> None:
+    await test_db_session.execute(
+        text(
+            "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
+            "VALUES (1, 'PK1', 'Package', 1) ON CONFLICT (package_id) DO NOTHING"
+        )
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO diagnostic_package "
+            "(diagnostic_package_id, reference_id, package_name, diagnostic_provider, status, price, external_package_code) "
+            "VALUES (6, 'REF-H6', 'Healthians Package', 'healthians', 1, 500, '101') "
+            "ON CONFLICT (diagnostic_package_id) DO UPDATE SET "
+            "diagnostic_provider = EXCLUDED.diagnostic_provider, "
+            "external_package_code = EXCLUDED.external_package_code, status = EXCLUDED.status"
+        )
+    )
+    by_type = {
+        "bio_ai": {
+            "assessment_package_id": 1,
+            "diagnostic_package_id": 6,
+            "blood_collection_type": "home_collection",
+            "create_profile_on_metsights": False,
+            "enroll_for_fitprint_full": False,
+        },
+    }
+    await test_db_session.execute(
+        text(
+            "INSERT INTO platform_settings "
+            "(settings_id, b2c_default_assessment_package_id, b2c_default_diagnostic_package_id, "
+            "b2c_default_engagement_type, b2c_default_blood_collection_type, "
+            "b2c_default_create_profile_on_metsights, b2c_default_enroll_for_fitprint_full, "
+            "b2c_onboarding_by_engagement_type) "
+            "VALUES (1, 1, 6, 'bio_ai', 'home_collection', false, false, CAST(:by_type AS jsonb)) "
+            "ON CONFLICT (settings_id) DO UPDATE SET "
+            "b2c_default_assessment_package_id = EXCLUDED.b2c_default_assessment_package_id, "
+            "b2c_default_diagnostic_package_id = EXCLUDED.b2c_default_diagnostic_package_id, "
+            "b2c_default_create_profile_on_metsights = EXCLUDED.b2c_default_create_profile_on_metsights, "
+            "b2c_default_enroll_for_fitprint_full = EXCLUDED.b2c_default_enroll_for_fitprint_full, "
+            "b2c_onboarding_by_engagement_type = EXCLUDED.b2c_onboarding_by_engagement_type"
+        ),
+        {"by_type": json.dumps(by_type)},
+    )
+    await test_db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_omits_consent_stores_null(async_client, test_db_session):
+    await _seed_packages_for_consent_onboard(test_db_session)
+
+    payload = {
+        "age": 30,
+        "first_name": "Consent",
+        "last_name": "Omit",
+        "email": "consent.omit@example.com",
+        "phone": "9100000001",
+        "gender": "male",
+        "city": "Mumbai",
+        "engagement_type": "bio_ai",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 200, response.text
+    user_id = response.json()["data"]["user_id"]
+
+    row = (
+        await test_db_session.execute(
+            text(
+                "SELECT privacypolicy_termsandconditions_consent FROM users WHERE user_id = :uid"
+            ),
+            {"uid": user_id},
+        )
+    ).first()
+    assert row is not None
+    assert row.privacypolicy_termsandconditions_consent is None
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_consent_true_stores_true(async_client, test_db_session):
+    await _seed_packages_for_consent_onboard(test_db_session)
+
+    payload = {
+        "privacypolicy_termsandconditions_consent": True,
+        "age": 30,
+        "first_name": "Consent",
+        "last_name": "True",
+        "email": "consent.true@example.com",
+        "phone": "9100000002",
+        "gender": "female",
+        "city": "Mumbai",
+        "engagement_type": "bio_ai",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 200, response.text
+    user_id = response.json()["data"]["user_id"]
+
+    row = (
+        await test_db_session.execute(
+            text(
+                "SELECT privacypolicy_termsandconditions_consent FROM users WHERE user_id = :uid"
+            ),
+            {"uid": user_id},
+        )
+    ).first()
+    assert row is not None
+    assert row.privacypolicy_termsandconditions_consent is True
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_consent_false_stores_false(async_client, test_db_session):
+    await _seed_packages_for_consent_onboard(test_db_session)
+
+    payload = {
+        "privacypolicy_termsandconditions_consent": False,
+        "age": 30,
+        "first_name": "Consent",
+        "last_name": "False",
+        "email": "consent.false@example.com",
+        "phone": "9100000003",
+        "gender": "male",
+        "city": "Mumbai",
+        "engagement_type": "bio_ai",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 200, response.text
+    user_id = response.json()["data"]["user_id"]
+
+    row = (
+        await test_db_session.execute(
+            text(
+                "SELECT privacypolicy_termsandconditions_consent FROM users WHERE user_id = :uid"
+            ),
+            {"uid": user_id},
+        )
+    ).first()
+    assert row is not None
+    assert row.privacypolicy_termsandconditions_consent is False
