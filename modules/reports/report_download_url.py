@@ -68,3 +68,30 @@ def resolve_report_download_url(
         return legacy
 
     return None
+
+
+def resolve_report_url_for_notification_channel(
+    *,
+    channel: str | None,
+    s3_key: str | None,
+    legacy_url: str | None,
+    filename: str | None = None,
+    expires_in: int | None = None,
+) -> str | None:
+    """Resolve a report URL for a notification channel.
+
+    Meta/WhatsApp may receive a temporary presigned S3 URL.
+    Email (and any non-WhatsApp channel) always receives the stable legacy URL.
+    Never persists the result.
+    """
+    legacy = (legacy_url or "").strip() or None
+    if (channel or "").strip().lower() == "whatsapp":
+        return resolve_report_download_url(
+            s3_key=s3_key,
+            legacy_url=legacy,
+            filename=filename,
+            expires_in=expires_in,
+        )
+    if legacy and _is_http_url(legacy):
+        return legacy
+    return None

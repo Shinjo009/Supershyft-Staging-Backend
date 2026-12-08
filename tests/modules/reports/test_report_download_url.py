@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from modules.reports import report_download_url as download_url
+from modules.reports.report_download_url import resolve_report_url_for_notification_channel
 from modules.reports.report_s3_storage import ReportS3StorageError
 
 
@@ -112,6 +113,26 @@ def test_resolve_does_not_persist_presigned_url(monkeypatch):
     assert target.diagnostic_report_url == LEGACY_URL
     assert target.diagnostic_report_s3_key == S3_KEY
     assert target.diagnostic_report_url != PRESIGNED_URL
+
+
+def test_channel_helper_presigns_only_for_whatsapp(monkeypatch):
+    mock_presign = MagicMock(return_value=PRESIGNED_URL)
+    monkeypatch.setattr(download_url, "generate_presigned_report_url", mock_presign)
+
+    whatsapp = resolve_report_url_for_notification_channel(
+        channel="whatsapp",
+        s3_key=S3_KEY,
+        legacy_url=LEGACY_URL,
+    )
+    email = resolve_report_url_for_notification_channel(
+        channel="email",
+        s3_key=S3_KEY,
+        legacy_url=LEGACY_URL,
+    )
+
+    assert whatsapp == PRESIGNED_URL
+    assert email == LEGACY_URL
+    mock_presign.assert_called_once()
 
 
 @pytest.mark.asyncio

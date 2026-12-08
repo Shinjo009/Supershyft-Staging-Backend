@@ -9,7 +9,10 @@ import pytest
 
 from modules.notifications.models import NotificationService
 from modules.notifications.whatsapp_template_builder import build_whatsapp_send_payload
-from modules.reports.report_download_url import resolve_report_download_url
+from modules.reports.report_download_url import (
+    resolve_report_download_url,
+    resolve_report_url_for_notification_channel,
+)
 from modules.reports.report_s3_storage import ReportS3StorageError
 
 
@@ -86,7 +89,7 @@ async def test_meta_document_payload_uses_legacy_blood_report_url():
 
 
 def test_dispatch_member_url_resolution_prefers_presigned(monkeypatch):
-    """Mirrors NotificationsService.dispatch Blood URL resolution."""
+    """WhatsApp/Meta Blood dispatch prefers a send-time presigned URL."""
     monkeypatch.setattr(
         "modules.reports.report_download_url.generate_presigned_report_url",
         MagicMock(return_value=PRESIGNED_URL),
@@ -96,7 +99,8 @@ def test_dispatch_member_url_resolution_prefers_presigned(monkeypatch):
         diagnostic_report_s3_key=S3_KEY,
     )
 
-    download_url = resolve_report_download_url(
+    download_url = resolve_report_url_for_notification_channel(
+        channel="whatsapp",
         s3_key=getattr(blood_root, "diagnostic_report_s3_key", None),
         legacy_url=str(blood_root.diagnostic_report_url).strip(),
     )
@@ -106,6 +110,28 @@ def test_dispatch_member_url_resolution_prefers_presigned(monkeypatch):
     # DB fields remain stable keys/legacy URLs — never the temporary URL.
     assert blood_root.diagnostic_report_url == LEGACY_URL
     assert blood_root.diagnostic_report_s3_key == S3_KEY
+
+
+def test_email_dispatch_member_url_keeps_legacy(monkeypatch):
+    """Email Blood dispatch keeps the stable legacy URL even when an S3 key exists."""
+    mock_presign = MagicMock(return_value=PRESIGNED_URL)
+    monkeypatch.setattr(
+        "modules.reports.report_download_url.generate_presigned_report_url",
+        mock_presign,
+    )
+    blood_root = SimpleNamespace(
+        diagnostic_report_url=LEGACY_URL,
+        diagnostic_report_s3_key=S3_KEY,
+    )
+
+    download_url = resolve_report_url_for_notification_channel(
+        channel="email",
+        s3_key=blood_root.diagnostic_report_s3_key,
+        legacy_url=blood_root.diagnostic_report_url,
+    )
+
+    assert download_url == LEGACY_URL
+    mock_presign.assert_not_called()
 
 
 def test_dispatch_member_url_resolution_falls_back_on_presign_failure(monkeypatch):
@@ -118,7 +144,8 @@ def test_dispatch_member_url_resolution_falls_back_on_presign_failure(monkeypatc
         diagnostic_report_s3_key=S3_KEY,
     )
 
-    download_url = resolve_report_download_url(
+    download_url = resolve_report_url_for_notification_channel(
+        channel="whatsapp",
         s3_key=blood_root.diagnostic_report_s3_key,
         legacy_url=blood_root.diagnostic_report_url,
     )

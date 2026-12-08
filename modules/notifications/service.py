@@ -39,11 +39,12 @@ from modules.reports.bio_ai_report_resolver import resolve_bio_ai_report_url
 from modules.reports.blood_booking_reports import (
     get_current_report_root,
     get_participant_for_user_engagement,
+    list_archived_diagnostic_download_urls,
     list_archived_diagnostic_urls,
 )
 from modules.reports.blood_report_archival import is_persistable_blood_report_url
 from modules.reports.blood_report_resolver import resolve_blood_report_url
-from modules.reports.report_download_url import resolve_report_download_url
+from modules.reports.report_download_url import resolve_report_url_for_notification_channel
 
 logger = logging.getLogger(__name__)
 
@@ -376,14 +377,16 @@ class NotificationsService:
                             error_code="INVALID_INPUT",
                             message=f"Blood report URL not available for user_id={user.user_id}",
                         )
-                    # Prefer a send-time presigned S3 URL; never persist it.
-                    download_url = resolve_report_download_url(
+                    legacy_blood_url = str(url).strip()
+                    # Shared member context: presign for WhatsApp/Meta only; email keeps legacy.
+                    download_url = resolve_report_url_for_notification_channel(
+                        channel=svc.channel,
                         s3_key=(
                             getattr(blood_root, "diagnostic_report_s3_key", None)
                             if blood_root is not None
                             else None
                         ),
-                        legacy_url=str(url).strip(),
+                        legacy_url=legacy_blood_url,
                     )
                     if not download_url:
                         raise AppError(
@@ -398,10 +401,16 @@ class NotificationsService:
                         engagement_id=int(instance.engagement_id),
                     )
                     if participant is not None:
-                        archived_urls = await list_archived_diagnostic_urls(
-                            db,
-                            engagement_participant_id=participant.engagement_participant_id,
-                        )
+                        if (svc.channel or "").strip().lower() == "whatsapp":
+                            archived_urls = await list_archived_diagnostic_download_urls(
+                                db,
+                                engagement_participant_id=participant.engagement_participant_id,
+                            )
+                        else:
+                            archived_urls = await list_archived_diagnostic_urls(
+                                db,
+                                engagement_participant_id=participant.engagement_participant_id,
+                            )
                         if archived_urls:
                             member["blood_report_urls"] = archived_urls
                 if svc.require_bio_ai_report_url:
@@ -434,6 +443,11 @@ class NotificationsService:
                                 metsights_service=self._metsights_service,
                                 existing_ihr=ihr,
                             )
+                            # Registration may have written report_s3_key; refresh IHR.
+                            ihr = await self._repo.get_health_report_for_instance(
+                                db,
+                                assessment_instance_id=instance.assessment_instance_id,
+                            )
                         except AppError:
                             bio_url = None
                     if not bio_url or not str(bio_url).strip():
@@ -442,7 +456,22 @@ class NotificationsService:
                             error_code="INVALID_INPUT",
                             message=f"BioAI report URL not available for user_id={user.user_id}",
                         )
-                    member["bio_ai_report_url"] = str(bio_url).strip()
+                    legacy_bio_url = str(bio_url).strip()
+                    # Shared member context: presign for WhatsApp/Meta only; email keeps legacy.
+                    bio_download_url = resolve_report_url_for_notification_channel(
+                        channel=svc.channel,
+                        s3_key=(
+                            getattr(ihr, "report_s3_key", None) if ihr is not None else None
+                        ),
+                        legacy_url=legacy_bio_url,
+                    )
+                    if not bio_download_url:
+                        raise AppError(
+                            status_code=400,
+                            error_code="INVALID_INPUT",
+                            message=f"BioAI report URL not available for user_id={user.user_id}",
+                        )
+                    member["bio_ai_report_url"] = bio_download_url
 
             # Always forward OTP when the caller provided one. `require_otp` only
             # validates presence; gating attach on the flag drops login OTPs when
