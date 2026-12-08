@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -13,6 +14,14 @@ from modules.engagements.models import EngagementParticipant, ParticipantBloodBo
 from core.exceptions import AppError
 from modules.reports.blood_parameters_schemas import has_usable_provider_blood_parameters
 from modules.reports.blood_report_archival import is_persistable_blood_report_url
+
+
+@dataclass(frozen=True)
+class ArchivedDiagnosticReportSource:
+    """Legacy archived Blood URL plus optional private S3 object key."""
+
+    legacy_url: str
+    s3_key: str | None = None
 
 
 async def get_participant_for_user_engagement(
@@ -97,26 +106,70 @@ def merged_blood_parameters_blob(root: ParticipantBloodBooking | None) -> Any | 
     return None
 
 
+async def list_archived_diagnostic_report_sources(
+    db: AsyncSession,
+    *,
+    engagement_participant_id: int,
+) -> list[ArchivedDiagnosticReportSource]:
+    """Return archived Blood report sources (legacy URL + optional S3 key)."""
+    repo = BloodBookingsRepository()
+    groups = await repo.list_active_report_groups(
+        db, engagement_participant_id=engagement_participant_id
+    )
+    sources: list[ArchivedDiagnosticReportSource] = []
+    seen_legacy: set[str] = set()
+    for group in groups:
+        root = await repo.get_report_root(db, collection_row=group)
+        legacy = (root.diagnostic_report_url or "").strip()
+        if not legacy or not is_persistable_blood_report_url(legacy):
+            continue
+        if legacy in seen_legacy:
+            continue
+        seen_legacy.add(legacy)
+        key = (getattr(root, "diagnostic_report_s3_key", None) or "").strip() or None
+        sources.append(ArchivedDiagnosticReportSource(legacy_url=legacy, s3_key=key))
+    return sources
+
+
 async def list_archived_diagnostic_urls(
     db: AsyncSession,
     *,
     engagement_participant_id: int,
 ) -> list[str]:
-    repo = BloodBookingsRepository()
-    groups = await repo.list_active_report_groups(
-        db, engagement_participant_id=engagement_participant_id
+    """Return legacy archived Blood report URLs (stable links, not send-time presigns)."""
+    sources = await list_archived_diagnostic_report_sources(
+        db,
+        engagement_participant_id=engagement_participant_id,
+    )
+    return [source.legacy_url for source in sources]
+
+
+async def list_archived_diagnostic_download_urls(
+    db: AsyncSession,
+    *,
+    engagement_participant_id: int,
+) -> list[str]:
+    """Return send-time downloadable Blood report URLs for notification delivery.
+
+    Each report group is resolved independently: prefer a temporary S3 presigned
+    URL when ``diagnostic_report_s3_key`` is set, otherwise the legacy archived URL.
+    Dedupes by legacy URL so the same report is not listed twice under rotating
+    presigns. Never persists the returned URLs.
+    """
+    from modules.reports.report_download_url import resolve_report_download_url
+
+    sources = await list_archived_diagnostic_report_sources(
+        db,
+        engagement_participant_id=engagement_participant_id,
     )
     urls: list[str] = []
-    seen: set[str] = set()
-    for group in groups:
-        root = await repo.get_report_root(db, collection_row=group)
-        url = (root.diagnostic_report_url or "").strip()
-        if not url or not is_persistable_blood_report_url(url):
-            continue
-        if url in seen:
-            continue
-        seen.add(url)
-        urls.append(url)
+    for source in sources:
+        downloadable = resolve_report_download_url(
+            s3_key=source.s3_key,
+            legacy_url=source.legacy_url,
+        )
+        if downloadable:
+            urls.append(downloadable)
     return urls
 
 

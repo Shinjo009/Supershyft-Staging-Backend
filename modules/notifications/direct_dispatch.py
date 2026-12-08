@@ -12,6 +12,11 @@ from modules.audit.cron_sync_logging import (
     persist_integration_sync_log_isolated,
 )
 from modules.notifications.context_builder import build_member_context, normalize_whatsapp_phone
+from modules.notifications.email_report_attachments import (
+    MEMBER_ATTACHMENT_SPECS_KEY,
+    resolve_email_report_attachments,
+    suppress_attached_report_urls,
+)
 from modules.notifications.email_sender import send_email
 from modules.notifications.models import NotificationService
 from modules.notifications.template_variables import (
@@ -115,8 +120,20 @@ class DirectNotificationDispatch:
     ) -> DeliverResult:
         failures: list[str] = []
         for member in members:
+            # Download report PDFs before rendering so only successful attachments
+            # suppress their legacy URLs in the email body.
+            attachment_specs = member.get(MEMBER_ATTACHMENT_SPECS_KEY)
+            attachment_result = resolve_email_report_attachments(
+                attachment_specs if isinstance(attachment_specs, list) else None
+            )
+            attachments = attachment_result.attachments
+            member_for_email = suppress_attached_report_urls(
+                member,
+                attachment_result.suppressed_legacy_urls,
+            )
+
             context = build_member_context(
-                member, participant_details=participant_details
+                member_for_email, participant_details=participant_details
             )
             # Staff contact is the SMTP recipient for ops/staff dispatches; user.* is often the participant.
             to_email = str(
@@ -148,6 +165,8 @@ class DirectNotificationDispatch:
                     "notification_id": notification_id,
                     "to": to_email,
                     "subject": subject,
+                    "attachment_count": len(attachments),
+                    "attachment_filenames": [a.filename for a in attachments],
                 },
             )
             try:
@@ -156,6 +175,7 @@ class DirectNotificationDispatch:
                     subject=subject,
                     body_text=body,
                     body_html=html,
+                    attachments=attachments,
                 )
                 await finalize_integration_sync_log_isolated(
                     sync_log_id=sync_log_id,

@@ -100,6 +100,36 @@ def test_upload_requires_bucket_configuration(mock_s3, monkeypatch):
     mock_s3.put_object.assert_not_called()
 
 
+def test_download_report_pdf_reads_object_body(mock_s3):
+    body = MagicMock()
+    body.read.return_value = PDF
+    mock_s3.get_object.return_value = {"Body": body}
+
+    result = storage.download_report_pdf("blood/report.pdf")
+
+    assert result == PDF
+    mock_s3.get_object.assert_called_once_with(
+        Bucket="test-private-reports",
+        Key="blood/report.pdf",
+    )
+
+
+def test_download_report_pdf_rejects_non_pdf(mock_s3):
+    body = MagicMock()
+    body.read.return_value = b"not-a-pdf"
+    mock_s3.get_object.return_value = {"Body": body}
+
+    with pytest.raises(storage.ReportS3StorageError, match="not a PDF"):
+        storage.download_report_pdf("blood/report.pdf")
+
+
+def test_download_report_pdf_wraps_s3_errors(mock_s3):
+    mock_s3.get_object.side_effect = RuntimeError("AWS failure")
+
+    with pytest.raises(storage.ReportS3StorageError, match="download"):
+        storage.download_report_pdf("blood/report.pdf")
+
+
 def test_presigned_url_uses_20_minute_expiry(mock_s3):
     mock_s3.generate_presigned_url.return_value = "https://example.invalid/signed"
 

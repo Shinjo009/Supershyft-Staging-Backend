@@ -95,6 +95,35 @@ def upload_report_pdf(payload: bytes, s3_key: str) -> str:
     return key
 
 
+def download_report_pdf(s3_key: str) -> bytes:
+    """Download PDF bytes from the private reports bucket.
+
+    Uses the standard AWS credential chain (EC2 IAM role in production).
+    Never logs object contents.
+    """
+    key = _validate_key(s3_key)
+    bucket = _get_bucket()
+
+    try:
+        response = _get_s3_client().get_object(Bucket=bucket, Key=key)
+        payload = response["Body"].read()
+    except Exception as exc:
+        logger.error("S3 report download failed for key prefix %s", key.split("/", 1)[0])
+        raise ReportS3StorageError("Report PDF download from S3 failed") from exc
+
+    if not isinstance(payload, bytes) or not payload:
+        raise ReportS3StorageError("S3 returned an empty report PDF")
+
+    max_bytes = settings.REPORTS_S3_MAX_PDF_MB * 1024 * 1024
+    if len(payload) > max_bytes:
+        raise ReportS3StorageError("Downloaded report PDF exceeds the configured size limit")
+
+    if not payload.startswith(_PDF_SIGNATURE):
+        raise ReportS3StorageError("Downloaded S3 object is not a PDF")
+
+    return payload
+
+
 def generate_presigned_report_url(
     s3_key: str,
     *,

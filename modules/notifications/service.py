@@ -34,12 +34,17 @@ from modules.notifications.engagement_template_meta import (
     load_engagement_template_meta,
     merge_engagement_member_block,
 )
+from modules.notifications.email_report_attachments import (
+    MEMBER_ATTACHMENT_SPECS_KEY,
+    build_email_report_attachment_specs,
+)
 from modules.notifications.report_prepare import prepare_user_report_urls
 from modules.reports.bio_ai_report_resolver import resolve_bio_ai_report_url
 from modules.reports.blood_booking_reports import (
     get_current_report_root,
     get_participant_for_user_engagement,
     list_archived_diagnostic_download_urls,
+    list_archived_diagnostic_report_sources,
     list_archived_diagnostic_urls,
 )
 from modules.reports.blood_report_archival import is_persistable_blood_report_url
@@ -400,19 +405,53 @@ class NotificationsService:
                         user_id=user.user_id,
                         engagement_id=int(instance.engagement_id),
                     )
+                    channel_norm = (svc.channel or "").strip().lower()
                     if participant is not None:
-                        if (svc.channel or "").strip().lower() == "whatsapp":
+                        if channel_norm == "whatsapp":
                             archived_urls = await list_archived_diagnostic_download_urls(
                                 db,
                                 engagement_participant_id=participant.engagement_participant_id,
                             )
+                            if archived_urls:
+                                member["blood_report_urls"] = archived_urls
+                        elif channel_norm == "email":
+                            # Email: legacy URLs start in the member; successful S3
+                            # attachments suppress matching URLs at send time.
+                            archived_sources = await list_archived_diagnostic_report_sources(
+                                db,
+                                engagement_participant_id=participant.engagement_participant_id,
+                            )
+                            if archived_sources:
+                                member["blood_report_urls"] = [
+                                    source.legacy_url for source in archived_sources
+                                ]
+                                member["_email_blood_attachment_sources"] = [
+                                    (source.s3_key, None, source.legacy_url)
+                                    for source in archived_sources
+                                ]
+                            else:
+                                root_key = (
+                                    getattr(blood_root, "diagnostic_report_s3_key", None)
+                                    if blood_root is not None
+                                    else None
+                                )
+                                if root_key:
+                                    member["_email_blood_attachment_sources"] = [
+                                        (root_key, None, legacy_blood_url)
+                                    ]
                         else:
                             archived_urls = await list_archived_diagnostic_urls(
                                 db,
                                 engagement_participant_id=participant.engagement_participant_id,
                             )
-                        if archived_urls:
-                            member["blood_report_urls"] = archived_urls
+                            if archived_urls:
+                                member["blood_report_urls"] = archived_urls
+                    elif channel_norm == "email" and blood_root is not None:
+                        root_key = getattr(blood_root, "diagnostic_report_s3_key", None)
+                        if root_key:
+                            member["_email_blood_attachment_sources"] = [
+                                (root_key, None, legacy_blood_url)
+                            ]
                 if svc.require_bio_ai_report_url:
                     if svc.require_blood_report_url:
                         ihr = await self._repo.get_health_report_for_instance(
@@ -472,6 +511,26 @@ class NotificationsService:
                             message=f"BioAI report URL not available for user_id={user.user_id}",
                         )
                     member["bio_ai_report_url"] = bio_download_url
+                    if (svc.channel or "").strip().lower() == "email":
+                        bio_key = (
+                            getattr(ihr, "report_s3_key", None) if ihr is not None else None
+                        )
+                        if bio_key:
+                            member["_email_bio_ai_attachment_s3_key"] = str(bio_key).strip()
+                            member["_email_bio_ai_attachment_legacy_url"] = legacy_bio_url
+
+            # Email-only: attach Blood/Bio-AI PDFs from private S3 when keys exist.
+            # Specs hold S3 keys/filenames/legacy URLs (bytes downloaded at SMTP send time).
+            if (svc.channel or "").strip().lower() == "email" and (
+                svc.require_blood_report_url or svc.require_bio_ai_report_url
+            ):
+                attachment_specs = build_email_report_attachment_specs(
+                    blood_sources=member.pop("_email_blood_attachment_sources", None),
+                    bio_ai_s3_key=member.pop("_email_bio_ai_attachment_s3_key", None),
+                    bio_ai_legacy_url=member.pop("_email_bio_ai_attachment_legacy_url", None),
+                )
+                if attachment_specs:
+                    member[MEMBER_ATTACHMENT_SPECS_KEY] = attachment_specs
 
             # Always forward OTP when the caller provided one. `require_otp` only
             # validates presence; gating attach on the flag drops login OTPs when

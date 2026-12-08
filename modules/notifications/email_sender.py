@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import smtplib
 from email.message import EmailMessage
+from typing import Any, Sequence
 
 from core.config import settings
 from core.exceptions import AppError
@@ -30,12 +31,41 @@ def _validate_smtp_config() -> tuple[str, int, str, str]:
     return host, settings.SMTP_PORT, username, password
 
 
+def _normalize_attachments(
+    attachments: Sequence[Any] | None,
+) -> list[tuple[str, bytes, str]]:
+    """Normalize attachment objects/dicts into (filename, content, maintype/subtype)."""
+    if not attachments:
+        return []
+
+    normalized: list[tuple[str, bytes, str]] = []
+    for item in attachments:
+        if item is None:
+            continue
+        if isinstance(item, dict):
+            filename = str(item.get("filename") or "attachment.pdf").strip() or "attachment.pdf"
+            content = item.get("content")
+            mime_type = str(item.get("mime_type") or "application/pdf").strip() or "application/pdf"
+        else:
+            filename = str(getattr(item, "filename", None) or "attachment.pdf").strip() or "attachment.pdf"
+            content = getattr(item, "content", None)
+            mime_type = (
+                str(getattr(item, "mime_type", None) or "application/pdf").strip()
+                or "application/pdf"
+            )
+        if not isinstance(content, (bytes, bytearray)) or not content:
+            continue
+        normalized.append((filename, bytes(content), mime_type))
+    return normalized
+
+
 def _send_smtp_sync(
     *,
     to: str,
     subject: str,
     body_text: str,
     body_html: str | None,
+    attachments: Sequence[Any] | None = None,
 ) -> None:
     host, port, username, password = _validate_smtp_config()
     from_email = settings.SMTP_FROM_EMAIL.strip()
@@ -48,6 +78,17 @@ def _send_smtp_sync(
     msg.set_content(body_text)
     if body_html:
         msg.add_alternative(body_html, subtype="html")
+
+    for filename, content, mime_type in _normalize_attachments(attachments):
+        maintype, _, subtype = mime_type.partition("/")
+        if not maintype or not subtype:
+            maintype, subtype = "application", "pdf"
+        msg.add_attachment(
+            content,
+            maintype=maintype,
+            subtype=subtype,
+            filename=filename,
+        )
 
     timeout = settings.SMTP_TIMEOUT_SECONDS
     try:
@@ -77,6 +118,7 @@ async def send_email(
     subject: str,
     body_text: str,
     body_html: str | None = None,
+    attachments: Sequence[Any] | None = None,
 ) -> dict[str, str]:
     """Send an email via configured SMTP. Returns a minimal success payload."""
     await asyncio.to_thread(
@@ -85,5 +127,6 @@ async def send_email(
         subject=subject,
         body_text=body_text,
         body_html=body_html,
+        attachments=attachments,
     )
     return {"status": "sent"}
