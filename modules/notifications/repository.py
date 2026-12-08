@@ -121,7 +121,11 @@ class NotificationsRepository:
     ) -> set[str]:
         stmt = text(
             """
-            SELECT DISTINCT elem->>'service_key' AS service_key
+            SELECT DISTINCT
+                CASE
+                    WHEN jsonb_typeof(elem) = 'string' THEN trim(both '"' from elem::text)
+                    ELSE elem->>'service_key'
+                END AS service_key
             FROM (
                 SELECT notification_services::jsonb AS services FROM notification_events
                 UNION ALL
@@ -133,7 +137,13 @@ class NotificationsRepository:
                     ELSE '[]'::jsonb
                 END
             ) AS elem
-            WHERE COALESCE(elem->>'service_key', '') <> ''
+            WHERE COALESCE(
+                CASE
+                    WHEN jsonb_typeof(elem) = 'string' THEN trim(both '"' from elem::text)
+                    ELSE elem->>'service_key'
+                END,
+                ''
+            ) <> ''
             """
         )
         result = await db.execute(stmt)

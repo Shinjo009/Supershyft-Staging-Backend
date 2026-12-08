@@ -897,6 +897,18 @@ class NotificationsService:
         blocked = await self._blocked_service_keys(db)
         return service_key not in blocked
 
+    async def get_service(
+        self, db: AsyncSession, *, notification_service_id: int
+    ) -> NotificationService:
+        svc = await self._repo.get_service_by_id(
+            db, notification_service_id=notification_service_id
+        )
+        if svc is None:
+            raise AppError(
+                status_code=404, error_code="NOT_FOUND", message="Service not found"
+            )
+        return svc
+
     async def list_services_with_delete_flags(
         self,
         db: AsyncSession,

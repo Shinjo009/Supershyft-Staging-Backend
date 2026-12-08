@@ -104,6 +104,82 @@ async def test_list_marks_unused_service_can_delete(async_client, test_db_sessio
 
 
 @pytest.mark.asyncio
+async def test_get_service_by_id(async_client, test_db_session):
+    await _seed_employee(test_db_session, user_id=98106, employee_id=98106)
+    sid = await _seed_service(
+        test_db_session, service_key="svc-get-by-id", display_name="Get By Id"
+    )
+
+    response = await async_client.get(
+        f"/notifications/services/{sid}",
+        headers=_auth_header(98106),
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["notification_service_id"] == sid
+    assert data["service_key"] == "svc-get-by-id"
+    assert data["can_delete"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_service_by_id_404_after_delete(async_client, test_db_session):
+    await _seed_employee(test_db_session, user_id=98107, employee_id=98107)
+    sid = await _seed_service(
+        test_db_session, service_key="svc-gone", display_name="Gone"
+    )
+    del_resp = await async_client.delete(
+        f"/notifications/services/{sid}",
+        headers=_auth_header(98107),
+    )
+    assert del_resp.status_code == 200
+
+    get_resp = await async_client.get(
+        f"/notifications/services/{sid}",
+        headers=_auth_header(98107),
+    )
+    assert get_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_blocked_by_string_array_binding(async_client, test_db_session):
+    await _seed_employee(test_db_session, user_id=98108, employee_id=98108)
+    sid = await _seed_service(
+        test_db_session, service_key="svc-str-array", display_name="String Array Bound"
+    )
+    await test_db_session.execute(
+        text(
+            """
+            INSERT INTO notification_events (
+                event_code, event_name, recipient_type, delivery_channel,
+                notification_services, condition_key
+            )
+            VALUES (
+                'test.delete_str_array', 'Delete str array', 'user', 'whatsapp',
+                CAST(:services AS jsonb), 'default'
+            )
+            ON CONFLICT DO NOTHING
+            """
+        ),
+        {"services": json.dumps(["svc-str-array"])},
+    )
+    await test_db_session.commit()
+
+    list_resp = await async_client.get(
+        "/notifications/services",
+        headers=_auth_header(98108),
+    )
+    item = _find_service(list_resp.json()["data"], "svc-str-array")
+    assert item["can_delete"] is False
+
+    del_resp = await async_client.delete(
+        f"/notifications/services/{sid}",
+        headers=_auth_header(98108),
+    )
+    assert del_resp.status_code == 409
+    assert "notification events" in del_resp.json()["message"].lower()
+
+
+@pytest.mark.asyncio
 async def test_delete_unused_service_succeeds(async_client, test_db_session):
     await _seed_employee(test_db_session, user_id=98102, employee_id=98102)
     sid = await _seed_service(
