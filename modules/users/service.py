@@ -3805,6 +3805,28 @@ class UsersService:
         pay_result["engagement_code"] = engagement.engagement_code
         return pay_result
 
+    async def _apply_family_member_location_from_payload(
+        self,
+        db: AsyncSession,
+        user: User,
+        member: FamilyOnboardMemberPayload,
+    ) -> User:
+        from modules.engagements.participant_location import (
+            address_profile_update_from_onboard_payload,
+            onboard_payload_has_address,
+        )
+
+        if not onboard_payload_has_address(member):
+            return user
+        profile_update = address_profile_update_from_onboard_payload(member)
+        if not profile_update:
+            return user
+        updated = await self._repository.update_user_partial(db, user.user_id, profile_update)
+        if updated is not None:
+            user = updated
+        await self._sync_default_address_from_user(db, user)
+        return user
+
     async def _get_or_create_sub_profile_for_booker(
         self,
         db: AsyncSession,
@@ -3848,6 +3870,9 @@ class UsersService:
                     existing.is_participant = True
                     db.add(existing)
                     await db.flush()
+                existing = await self._apply_family_member_location_from_payload(
+                    db, existing, member
+                )
                 return existing, False
 
             if member.email is not None:
@@ -3858,6 +3883,9 @@ class UsersService:
                 existing.is_participant = True
                 db.add(existing)
                 await db.flush()
+            existing = await self._apply_family_member_location_from_payload(
+                db, existing, member
+            )
             return existing, False
 
         email_to_use = str(member.email) if member.email is not None else None
@@ -3883,6 +3911,9 @@ class UsersService:
         created_user.is_participant = True
         db.add(created_user)
         await db.flush()
+        created_user = await self._apply_family_member_location_from_payload(
+            db, created_user, member
+        )
         return created_user, True
 
     async def _unpaid_family_pay_members_for_booker(
@@ -4137,20 +4168,43 @@ class UsersService:
                 db, diagnostic_package_id, engagement_type_code,
             )
 
+            from modules.engagements.enums import BloodCollectionType
+            from modules.engagements.participant_location import (
+                copy_engagement_location_to_participant,
+                copy_onboard_payload_location_to_participant,
+                is_home_blood_collection,
+                onboard_payload_has_address,
+            )
+
+            bct = onboarding_defaults.blood_collection_type
+            bct_val = (bct.value if hasattr(bct, "value") else str(bct or "")).strip().lower()
+            onboard_home = bct_val == BloodCollectionType.home_collection.value
+            engagement_city = member.city or member_user.city
+            if onboard_home:
+                engagement_address = None
+                engagement_pincode = None
+                engagement_state = None
+                engagement_country = None
+            else:
+                engagement_address = member.address
+                engagement_pincode = member.pincode
+                engagement_state = member.state
+                engagement_country = member.country
+
             engagement = await self._engagements_service.create_b2c_engagement(
                 db,
                 user_first_name=member_user.first_name,
                 engagement_date=member.blood_collection_date or date.today(),
-                city=member.city or member_user.city,
+                city=engagement_city,
                 assessment_package_id=assessment_package_id,
                 diagnostic_package_id=diagnostic_package_id,
                 engagement_type=resolved_type_id,
                 blood_collection_type=onboarding_defaults.blood_collection_type,
                 consultations=resolved_consultations,
-                address=member.address,
-                pincode=member.pincode,
-                state=member.state,
-                country=member.country,
+                address=engagement_address,
+                pincode=engagement_pincode,
+                state=engagement_state,
+                country=engagement_country,
                 create_profile_on_metsights=onboarding_defaults.create_profile_on_metsights,
                 enroll_for_fitprint_full=onboarding_defaults.enroll_for_fitprint_full,
                 **b2c_engagement_create_kwargs_from_defaults(
@@ -4178,6 +4232,13 @@ class UsersService:
                 booker_relation=member.relation,
                 blood_collection_time_slot_id=member.blood_collection_time_slot_id,
             )
+            if is_home_blood_collection(engagement):
+                if onboard_payload_has_address(member):
+                    copy_onboard_payload_location_to_participant(participant, member)
+            else:
+                copy_engagement_location_to_participant(participant, engagement)
+            db.add(participant)
+            await db.flush()
 
             member_results.append(
                 FamilyOnboardMemberResponse(
