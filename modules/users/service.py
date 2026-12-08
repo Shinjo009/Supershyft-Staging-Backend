@@ -2821,7 +2821,7 @@ class UsersService:
         )
 
         # Create a new engagement for this user.
-        # B2C engagements auto-assign default onboarding assistants from platform settings.
+        # B2C engagements auto-assign default camp crew from ops camp crew / expert camp crew.
         resolved_type_id, resolved_consultations = await _resolve_consultation_from_pkg(
             db, diagnostic_package_id, engagement_type_code,
         )

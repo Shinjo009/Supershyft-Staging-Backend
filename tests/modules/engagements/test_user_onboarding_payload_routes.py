@@ -29,7 +29,9 @@ def _assert_valid_camp_code(camp_code: str | None) -> None:
 async def _seed_platform_settings(test_db_session, *, employee_id: int) -> None:
     from tests.helpers.employee_departments import seed_employee_departments
 
-    await seed_employee_departments(test_db_session, employee_id=employee_id, departments=["ops"], commit=False)
+    await seed_employee_departments(
+        test_db_session, employee_id=employee_id, departments=["ops", "ops_camp_crew"], commit=False
+    )
     await test_db_session.execute(text("DELETE FROM platform_settings"))
     await test_db_session.execute(
         text(

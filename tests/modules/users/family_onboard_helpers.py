@@ -120,7 +120,7 @@ async def seed_family_onboard_onboarding_notification_setup(
     from tests.helpers.employee_departments import seed_employee_departments
 
     await seed_employee_departments(
-        test_db_session, employee_id=employee_id, departments=["ops"], commit=False
+        test_db_session, employee_id=employee_id, departments=["ops", "ops_camp_crew"], commit=False
     )
     await test_db_session.execute(
         text(

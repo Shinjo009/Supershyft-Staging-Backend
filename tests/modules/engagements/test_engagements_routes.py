@@ -168,7 +168,9 @@ async def test_create_engagement_creates_row(async_client, test_db_session):
     await _seed_diagnostic_package(test_db_session, diagnostic_package_id=1)
     from tests.helpers.employee_departments import seed_employee_departments
 
-    await seed_employee_departments(test_db_session, employee_id=10, departments=["ops"])
+    await seed_employee_departments(
+        test_db_session, employee_id=10, departments=["ops", "ops_camp_crew"]
+    )
     await test_db_session.execute(text("DELETE FROM platform_settings"))
     await test_db_session.execute(
         text(

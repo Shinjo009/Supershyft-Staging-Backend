@@ -150,6 +150,8 @@ class NotificationBindingWizardService:
             "departments.ops",
             "departments.tech",
             "departments.design",
+            "departments.ops_camp_crew",
+            "departments.expert_camp_crew",
             "payload",
         ):
             pass
