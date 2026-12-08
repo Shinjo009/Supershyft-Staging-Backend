@@ -130,12 +130,17 @@ async def clear_blood_report_data_for_participant(
             ParticipantBloodBooking.engagement_participant_id == engagement_participant_id
         )
     )
-    from modules.reports.report_timestamps import set_diagnostic_report_url
+    from modules.reports.report_timestamps import (
+        set_diagnostic_report_s3_key,
+        set_diagnostic_report_url,
+    )
 
     for row in result.scalars().all():
         row.blood_parameters = None
         row.blood_report_raw = None
         set_diagnostic_report_url(row, None)
+        # Clear the DB pointer only; never delete the S3 object.
+        set_diagnostic_report_s3_key(row, None)
         row.blood_parameters_full_report = None
         row.blood_parameters_verified_at = None
         db.add(row)

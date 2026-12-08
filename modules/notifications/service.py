@@ -43,6 +43,7 @@ from modules.reports.blood_booking_reports import (
 )
 from modules.reports.blood_report_archival import is_persistable_blood_report_url
 from modules.reports.blood_report_resolver import resolve_blood_report_url
+from modules.reports.report_download_url import resolve_report_download_url
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +362,12 @@ class NotificationsService:
                                 first_name=user.first_name or "",
                                 last_name=user.last_name or "",
                             )
+                            # Archival may have written a new S3 key; refresh root.
+                            blood_root = await get_current_report_root(
+                                db,
+                                user_id=user.user_id,
+                                engagement_id=int(instance.engagement_id),
+                            )
                         except AppError:
                             url = None
                     if not url or not str(url).strip():
@@ -369,7 +376,22 @@ class NotificationsService:
                             error_code="INVALID_INPUT",
                             message=f"Blood report URL not available for user_id={user.user_id}",
                         )
-                    member["blood_report_url"] = str(url).strip()
+                    # Prefer a send-time presigned S3 URL; never persist it.
+                    download_url = resolve_report_download_url(
+                        s3_key=(
+                            getattr(blood_root, "diagnostic_report_s3_key", None)
+                            if blood_root is not None
+                            else None
+                        ),
+                        legacy_url=str(url).strip(),
+                    )
+                    if not download_url:
+                        raise AppError(
+                            status_code=400,
+                            error_code="INVALID_INPUT",
+                            message=f"Blood report URL not available for user_id={user.user_id}",
+                        )
+                    member["blood_report_url"] = download_url
                     participant = await get_participant_for_user_engagement(
                         db,
                         user_id=user.user_id,
