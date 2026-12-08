@@ -2305,7 +2305,7 @@ async def test_public_onboard_consent_true_stores_true(async_client, test_db_ses
 
 
 @pytest.mark.asyncio
-async def test_public_onboard_consent_false_stores_false(async_client, test_db_session):
+async def test_public_onboard_consent_false_rejected(async_client, test_db_session):
     await _seed_packages_for_consent_onboard(test_db_session)
 
     payload = {
@@ -2323,16 +2323,15 @@ async def test_public_onboard_consent_false_stores_false(async_client, test_db_s
     }
 
     response = await async_client.post("/users/public/onboard", json=payload)
-    assert response.status_code == 200, response.text
-    user_id = response.json()["data"]["user_id"]
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert body.get("error_code") == "INVALID_INPUT"
+    assert "privacypolicy_termsandconditions_consent" in body.get("message", "")
 
     row = (
         await test_db_session.execute(
-            text(
-                "SELECT privacypolicy_termsandconditions_consent FROM users WHERE user_id = :uid"
-            ),
-            {"uid": user_id},
+            text("SELECT user_id FROM users WHERE email = :email"),
+            {"email": "consent.false@example.com"},
         )
     ).first()
-    assert row is not None
-    assert row.privacypolicy_termsandconditions_consent is False
+    assert row is None
