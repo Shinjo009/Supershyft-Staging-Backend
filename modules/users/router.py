@@ -143,7 +143,15 @@ async def confirm_family_onboard_payment(
         user_agent=request.headers.get("User-Agent", "unknown"),
         endpoint=str(request.url.path),
     )
+    schedule_ctx = result.pop("_schedule_fulfillment", None) if isinstance(result, dict) else None
     await db.commit()
+    if schedule_ctx:
+        from modules.bookings.booking_fulfillment_job import schedule_auto_booking_fulfillment
+        from modules.notifications.delivery_scheduler import get_delivery_scheduler
+
+        await schedule_auto_booking_fulfillment(db=db, **schedule_ctx)
+        if not get_delivery_scheduler().defer_enabled:
+            await db.commit()
     return success_response(result)
 
 
@@ -204,9 +212,18 @@ async def onboard_user_for_engagement(
         user_agent=request.headers.get("User-Agent", "unknown"),
         endpoint=str(request.url.path),
     )
+    payload_out = result if isinstance(result, dict) else result.model_dump()
+    schedule_ctx = payload_out.pop("_schedule_fulfillment", None)
     await db.commit()
+    if schedule_ctx:
+        from modules.bookings.booking_fulfillment_job import schedule_auto_booking_fulfillment
+        from modules.notifications.delivery_scheduler import get_delivery_scheduler
 
-    return success_response(result.model_dump())
+        await schedule_auto_booking_fulfillment(db=db, **schedule_ctx)
+        if not get_delivery_scheduler().defer_enabled:
+            await db.commit()
+
+    return success_response(payload_out)
 
 
 @router.post("/code/{engagement_code}/onboard/verify-pay")
@@ -250,7 +267,15 @@ async def confirm_engagement_onboard_payment(
         user_agent=request.headers.get("User-Agent", "unknown"),
         endpoint=str(request.url.path),
     )
+    schedule_ctx = result.pop("_schedule_fulfillment", None) if isinstance(result, dict) else None
     await db.commit()
+    if schedule_ctx:
+        from modules.bookings.booking_fulfillment_job import schedule_auto_booking_fulfillment
+        from modules.notifications.delivery_scheduler import get_delivery_scheduler
+
+        await schedule_auto_booking_fulfillment(db=db, **schedule_ctx)
+        if not get_delivery_scheduler().defer_enabled:
+            await db.commit()
     return success_response(result)
 
 
@@ -277,18 +302,28 @@ async def onboard_and_login_user_for_engagement(
         user_agent=user_agent,
         endpoint=endpoint,
     )
+    onboard_payload = result if isinstance(result, dict) else result.model_dump()
+    schedule_ctx = onboard_payload.pop("_schedule_fulfillment", None)
+    user_id = int(onboard_payload["user_id"])
     tokens = await auth_service.issue_tokens_for_user(
         db,
-        user_id=result.user_id,
+        user_id=user_id,
         ip_address=ip_address,
         user_agent=user_agent,
         endpoint=endpoint,
     )
     await db.commit()
+    if schedule_ctx:
+        from modules.bookings.booking_fulfillment_job import schedule_auto_booking_fulfillment
+        from modules.notifications.delivery_scheduler import get_delivery_scheduler
+
+        await schedule_auto_booking_fulfillment(db=db, **schedule_ctx)
+        if not get_delivery_scheduler().defer_enabled:
+            await db.commit()
 
     return success_response(
         {
-            "user_id": result.user_id,
+            "user_id": user_id,
             "tokens": {
                 "access_token": tokens.access_token,
                 "refresh_token": tokens.refresh_token,

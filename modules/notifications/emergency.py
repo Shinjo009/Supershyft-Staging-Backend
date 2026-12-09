@@ -348,10 +348,26 @@ async def emit_auto_booking_failed(
     participant_block = _participant_block(user)
     engagement_block = _engagement_block(engagement)
 
-    if not collection_date and participant:
-        collection_date = _empty_str(participant.engagement_date)
-    if not collection_time and participant:
-        collection_time = _empty_str(participant.slot_start_time)
+    booking_id = ""
+    if participant is not None and db is not None:
+        from modules.engagements.blood_bookings_access import get_current_row, read_schedule_from_row
+
+        try:
+            schedule = read_schedule_from_row(await get_current_row(db, participant))
+        except Exception:
+            logger.exception(
+                "Failed to load blood booking schedule for auto_booking_failed engagement_id=%s user_id=%s",
+                engagement_id,
+                user_id,
+            )
+            schedule = {}
+        if not collection_date:
+            coll_date = schedule.get("engagement_date")
+            collection_date = coll_date.isoformat() if coll_date is not None else ""
+        if not collection_time:
+            coll_time = schedule.get("slot_start_time")
+            collection_time = coll_time.isoformat() if coll_time is not None else ""
+        booking_id = _empty_str(schedule.get("booking_id"))
 
     context: dict[str, Any] = {
         "engagement_id": engagement_id,
@@ -367,7 +383,7 @@ async def emit_auto_booking_failed(
             "occurred_time": failed_time,
             "environment": settings_environment_label(),
             "action_needed": "Check provider booking and participant payment status",
-            "reference": _empty_str(participant.booking_id if participant else ""),
+            "reference": booking_id,
         },
         "error": {
             "error_type": type(exc).__name__ if exc else "",
@@ -382,7 +398,7 @@ async def emit_auto_booking_failed(
             "response_summary": sanitize_error_message(provider_response_summary, max_len=300),
         },
         "booking": {
-            "booking_id": _empty_str(participant.booking_id if participant else ""),
+            "booking_id": booking_id,
             "vendor_booking_id": "",
             "provider": prov,
             "package_name": _empty_str(package_name),

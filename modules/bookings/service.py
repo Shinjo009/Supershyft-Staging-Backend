@@ -1654,7 +1654,20 @@ async def verify_and_finalize_engagement_code_payment(
             bookings = list(bookings_result.scalars().all())
 
     members = _members_from_order_bookings(bookings)
+    from modules.bookings.booking_fulfillment import (
+        BOOKING_FULFILLMENT_PENDING,
+        BOOKING_FULFILLMENT_SUCCEEDED,
+        booking_status_for_api,
+    )
+    from datetime import datetime, timezone
+
+    member_results: list[dict[str, Any]] = []
+    schedule_members: list[dict[str, Any]] = []
     for member in members:
+        engagement_result = await db.execute(
+            select(Engagement).where(Engagement.engagement_id == member["engagement_id"])
+        )
+        engagement = engagement_result.scalar_one_or_none()
         participant_result = await db.execute(
             select(EngagementParticipant)
             .where(EngagementParticipant.engagement_id == member["engagement_id"])
@@ -1663,67 +1676,87 @@ async def verify_and_finalize_engagement_code_payment(
             .limit(1)
         )
         participant = participant_result.scalar_one_or_none()
-        if participant is not None:
-            participant.paid = True
-            db.add(participant)
-    await db.flush()
+        if participant is None:
+            member_results.append({
+                "user_id": member["user_id"],
+                "engagement_id": member["engagement_id"],
+                "status": "error",
+                "message": "User not enrolled",
+            })
+            continue
 
-    member_results: list[dict[str, Any]] = []
-    for member in members:
-        engagement_result = await db.execute(
-            select(Engagement).where(Engagement.engagement_id == member["engagement_id"])
-        )
-        engagement = engagement_result.scalar_one_or_none()
+        participant.paid = True
+        db.add(participant)
+
         if engagement is not None and bool(engagement.auto_booking):
-            from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_PENDING
+            existing_bid = await current_booking_id(db, participant)
+            fulfillment = (getattr(participant, "booking_fulfillment_status", None) or "").strip().lower()
+            if fulfillment == BOOKING_FULFILLMENT_SUCCEEDED or existing_bid:
+                member_results.append({
+                    "user_id": member["user_id"],
+                    "engagement_id": member["engagement_id"],
+                    "paid": True,
+                    "booking_status": booking_status_for_api(participant) or "confirmed",
+                    "status": "success",
+                    "message": "Payment already recorded",
+                    "booking_id": existing_bid,
+                })
+                continue
 
-            participant_result = await db.execute(
-                select(EngagementParticipant)
-                .where(EngagementParticipant.engagement_id == member["engagement_id"])
-                .where(EngagementParticipant.user_id == member["user_id"])
-                .order_by(EngagementParticipant.engagement_participant_id.desc())
-                .limit(1)
+            participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
+            participant.booking_fulfillment_error = None
+            participant.booking_fulfillment_updated_at = datetime.now(timezone.utc)
+            db.add(participant)
+            schedule_members.append(member)
+            member_results.append(
+                _member_verify_response_payload(
+                    user_id=int(member["user_id"]),
+                    engagement_id=int(member["engagement_id"]),
+                    participant=participant,
+                )
             )
-            auto_participant = participant_result.scalar_one_or_none()
-            if auto_participant is not None and getattr(auto_participant, "booking_fulfillment_status", None) is None:
-                auto_participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
-                db.add(auto_participant)
-                await db.flush()
-            booking_results = await create_healthians_booking_after_payment(
-                db,
-                members=[member],
-                caller_user_id=caller_user_id,
-                engagements_service=engagements_service,
-                allow_active_engagement_status=True,
-                preserve_engagement_status=True,
-                payment_already_finalized=True,
-            )
-            member_results.extend(booking_results)
         else:
             member_results.append({
                 "user_id": member["user_id"],
                 "engagement_id": member["engagement_id"],
+                "paid": True,
                 "status": "success",
                 "message": "Payment recorded",
             })
 
-    from modules.notifications.payment_emit_context import try_emit_payments_completed_after_verify
+    await db.flush()
 
-    await try_emit_payments_completed_after_verify(
-        db,
-        razorpay_order_id=razorpay_order_id,
-        payer_user_id=caller_user_id,
-        bookings=bookings,
-        razorpay_payment_id=verify_result.get("payment_id") or razorpay_payment_id,
-    )
-
-    return {
+    razorpay_payment_id_out = verify_result.get("payment_id") or razorpay_payment_id
+    result: dict[str, Any] = {
         "payment_verified": True,
         "razorpay_order_id": razorpay_order_id,
-        "razorpay_payment_id": verify_result.get("payment_id") or razorpay_payment_id,
+        "razorpay_payment_id": razorpay_payment_id_out,
         "booking_ids": verify_result.get("booking_ids") or [],
         "members": member_results,
     }
+    if schedule_members:
+        result["_schedule_fulfillment"] = {
+            "members": schedule_members,
+            "caller_user_id": caller_user_id,
+            "engagements_service": engagements_service,
+            "payment_emit_ctx": {
+                "razorpay_order_id": razorpay_order_id,
+                "payer_user_id": caller_user_id,
+                "razorpay_payment_id": razorpay_payment_id_out,
+                "bookings": bookings,
+            },
+        }
+    else:
+        from modules.notifications.payment_emit_context import try_emit_payments_completed_after_verify
+
+        await try_emit_payments_completed_after_verify(
+            db,
+            razorpay_order_id=razorpay_order_id,
+            payer_user_id=caller_user_id,
+            bookings=bookings,
+            razorpay_payment_id=razorpay_payment_id_out,
+        )
+    return result
 
 
 def _members_from_order_bookings(bookings: list[Booking]) -> list[dict[str, Any]]:
@@ -2049,6 +2082,50 @@ async def ensure_healthians_slot_ready_for_booking(
     return token, frozen
 
 
+async def prepare_auto_partner_booking_for_members(
+    db: AsyncSession,
+    *,
+    members: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Mark auto_booking members as fulfillment pending; return members to schedule in background."""
+    from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_PENDING
+    from datetime import datetime, timezone
+
+    auto_members: list[dict[str, Any]] = []
+    for member in members:
+        engagement_id = member.get("engagement_id")
+        user_id = member.get("user_id")
+        if engagement_id is None or user_id is None:
+            continue
+        engagement_result = await db.execute(
+            select(Engagement).where(Engagement.engagement_id == int(engagement_id))
+        )
+        engagement = engagement_result.scalar_one_or_none()
+        if engagement is None or not bool(engagement.auto_booking):
+            continue
+        participant_result = await db.execute(
+            select(EngagementParticipant)
+            .where(EngagementParticipant.engagement_id == int(engagement_id))
+            .where(EngagementParticipant.user_id == int(user_id))
+            .order_by(EngagementParticipant.engagement_participant_id.desc())
+            .limit(1)
+        )
+        participant = participant_result.scalar_one_or_none()
+        if participant is None:
+            continue
+        existing_bid = await current_booking_id(db, participant)
+        if existing_bid:
+            continue
+        participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
+        participant.booking_fulfillment_error = None
+        participant.booking_fulfillment_updated_at = datetime.now(timezone.utc)
+        db.add(participant)
+        auto_members.append({"user_id": int(user_id), "engagement_id": int(engagement_id)})
+    if auto_members:
+        await db.flush()
+    return auto_members
+
+
 async def fulfill_auto_partner_booking_for_members(
     db: AsyncSession,
     *,
@@ -2058,36 +2135,15 @@ async def fulfill_auto_partner_booking_for_members(
     allow_active_engagement_status: bool = False,
     preserve_engagement_status: bool = False,
 ) -> list[dict[str, Any]]:
-    """Create partner lab orders for members whose engagements have auto_booking enabled."""
-    from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_PENDING
+    """Create partner lab orders for members whose engagements have auto_booking enabled.
 
-    auto_members: list[dict[str, Any]] = []
-    for member in members:
-        engagement_id = member.get("engagement_id")
-        if engagement_id is None:
-            continue
-        engagement_result = await db.execute(
-            select(Engagement).where(Engagement.engagement_id == int(engagement_id))
-        )
-        engagement = engagement_result.scalar_one_or_none()
-        if engagement is not None and bool(engagement.auto_booking):
-            user_id = member.get("user_id")
-            if user_id is not None:
-                participant_result = await db.execute(
-                    select(EngagementParticipant)
-                    .where(EngagementParticipant.engagement_id == int(engagement_id))
-                    .where(EngagementParticipant.user_id == int(user_id))
-                    .order_by(EngagementParticipant.engagement_participant_id.desc())
-                    .limit(1)
-                )
-                participant = participant_result.scalar_one_or_none()
-                if participant is not None and getattr(participant, "booking_fulfillment_status", None) is None:
-                    participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
-                    db.add(participant)
-            auto_members.append(member)
+    Prefer prepare_auto_partner_booking_for_members + schedule_auto_booking_fulfillment for
+    HTTP paths so provider booking runs in the background.
+    """
+    _ = allow_active_engagement_status
+    auto_members = await prepare_auto_partner_booking_for_members(db, members=members)
     if not auto_members:
         return []
-    await db.flush()
     return await create_healthians_booking_after_payment(
         db,
         members=auto_members,

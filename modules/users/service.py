@@ -3293,10 +3293,11 @@ class UsersService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
-    ) -> UserOnboardResponse:
+    ) -> UserOnboardResponse | dict[str, Any]:
         """B2B onboarding.
 
         Links user to an existing engagement.
+        Group-paid auto-booking may return a dict with `_schedule_fulfillment`.
         """
 
         if self._engagements_service is None:
@@ -3669,6 +3670,7 @@ class UsersService:
             blood_collection == BloodCollectionType.home_collection
             or str(blood_collection or "").strip().lower() == BloodCollectionType.home_collection.value
         )
+        schedule_members: list[dict[str, Any]] = []
         if (
             payment_type == EngagementPaymentType.paid_by_group.value
             and bool(engagement.auto_booking)
@@ -3676,12 +3678,9 @@ class UsersService:
         ):
             from modules.bookings import service as booking_service
 
-            await booking_service.fulfill_auto_partner_booking_for_members(
+            schedule_members = await booking_service.prepare_auto_partner_booking_for_members(
                 db,
                 members=[{"user_id": int(user.user_id), "engagement_id": int(engagement.engagement_id)}],
-                caller_user_id=int(user.user_id),
-                allow_active_engagement_status=True,
-                preserve_engagement_status=True,
             )
 
         mid = (
@@ -3689,7 +3688,7 @@ class UsersService:
             if assessment_instance is not None
             else None
         )
-        return UserOnboardResponse(
+        payload = UserOnboardResponse(
             user_id=user.user_id,
             created=created,
             is_participant=True,
@@ -3699,7 +3698,15 @@ class UsersService:
             assessment_instance_id=int(assessment_instance.assessment_instance_id) if assessment_instance is not None else None,
             metsights_record_id=metsights_record_id or mid,
             preview_available=preview_available,
-        )
+        ).model_dump()
+        if schedule_members:
+            payload["booking_status"] = "processing"
+            payload["_schedule_fulfillment"] = {
+                "members": schedule_members,
+                "caller_user_id": int(user.user_id),
+                "engagements_service": self._engagements_service,
+            }
+        return payload
 
     async def verify_engagement_onboard_pay(
         self,
@@ -4393,12 +4400,6 @@ class UsersService:
             bookings_result = await db.execute(select(Booking).where(Booking.booking_id.in_(booking_ids)))
             bookings = list(bookings_result.scalars().all())
             order_members = booking_service._members_from_order_bookings(bookings)
-            pay_member_results: dict[tuple[int, int], dict[str, Any]] = {}
-            for pay_member in pay_result.get("members") or []:
-                uid = pay_member.get("user_id")
-                eid = pay_member.get("engagement_id")
-                if uid is not None and eid is not None:
-                    pay_member_results[(int(uid), int(eid))] = pay_member
             await self._promote_family_engagements_to_scheduled(
                 db,
                 engagement_ids=[int(m["engagement_id"]) for m in order_members],
@@ -4434,18 +4435,8 @@ class UsersService:
                     user_id=int(member["user_id"]),
                     engagement_id=int(member["engagement_id"]),
                 )
-                pay_member_result = pay_member_results.get(
-                    (int(member["user_id"]), int(member["engagement_id"]))
-                )
-                vendor_booking_id = (
-                    (pay_member_result.get("booking_id") or "").strip()
-                    if pay_member_result is not None
-                    else ""
-                )
-                vendor_already_notified = bool(engagement.auto_booking) and (
-                    (pay_member_result or {}).get("status") == "success" and bool(vendor_booking_id)
-                )
-                if not vendor_already_notified:
+                # Auto-booking notifies after provider success in background; avoid duplicate here.
+                if not bool(engagement.auto_booking):
                     from modules.engagements.blood_bookings_access import (
                         get_current_row,
                         read_schedule_from_row,
