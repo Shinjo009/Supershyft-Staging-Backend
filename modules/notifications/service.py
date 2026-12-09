@@ -30,6 +30,7 @@ from modules.notifications.schemas import (
 from modules.notifications.delivery_scheduler import PendingDeliverJob, get_delivery_scheduler
 from modules.notifications.direct_dispatch import DirectNotificationDispatch, get_direct_dispatch
 from modules.notifications.dispatch_routing import validate_direct_service_config
+from modules.notifications.context_builder import attach_event_template_context
 from modules.notifications.engagement_template_meta import (
     load_engagement_template_meta,
     merge_engagement_member_block,
@@ -438,6 +439,8 @@ class NotificationsService:
             if svc.require_external_link:
                 member["external_link"] = external_link_value
 
+            attach_event_template_context(member, payload.event_template_context)
+
             members.append(member)
 
         event_code = (payload.event_code or "").strip() or None
@@ -480,6 +483,7 @@ class NotificationsService:
         participant_details: dict | None = None,
         session_details: SessionDetails | None = None,
         consultation: dict | None = None,
+        event_template_context: dict | None = None,
     ) -> dict:
         """Dispatch a notification to raw contacts (no users table lookup).
 
@@ -559,6 +563,7 @@ class NotificationsService:
             for key in _optional_member_keys:
                 if key in contact and contact.get(key) not in (None, ""):
                     member[key] = contact[key]
+            attach_event_template_context(member, event_template_context)
             members.append(member)
 
             stored: dict = {

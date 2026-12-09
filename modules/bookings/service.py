@@ -2661,7 +2661,49 @@ async def cancel_healthians_participant_booking(
     repository: EngagementsRepository,
 ) -> dict[str, Any]:
     """Cancel a Healthians booking for an engagement participant and clear local booking fields."""
-    from modules.bookings.booking_fulfillment import fulfillment_blocks_reschedule
+    from modules.bookings.booking_fulfillment import (
+        clear_fulfillment_state,
+        fulfillment_blocks_reschedule,
+    )
+
+    booking_id = (await current_booking_id(db, participant)) or ""
+    cancel_api_url = f"{settings.HEALTHIANS_BASE_URL}/toast4health/cancelBooking"
+
+    # Stuck pending/in_progress with no vendor booking (failed auto-book) — clear locally.
+    if fulfillment_blocks_reschedule(participant) and not booking_id:
+        clear_payload = {
+            "action": "abandon_stuck_fulfillment",
+            "remarks": remarks,
+            "booking_fulfillment_status": getattr(participant, "booking_fulfillment_status", None),
+            "booking_fulfillment_error": getattr(participant, "booking_fulfillment_error", None),
+        }
+        await clear_fulfillment_state(
+            db,
+            participant=participant,
+            error=f"Abandoned stuck fulfillment via cancel: {remarks}",
+        )
+        await repository.clear_participant_healthians_booking(
+            db,
+            engagement_participant_id=participant.engagement_participant_id,
+        )
+        await log_healthians_call(
+            db,
+            engagement_id=engagement.engagement_id,
+            user_id=participant.user_id,
+            provider="healthians",
+            api_url=cancel_api_url,
+            request_payload=clear_payload,
+            response_payload={
+                "status": True,
+                "message": "Cleared stuck local booking fulfillment; no Healthians booking existed",
+            },
+            status="success",
+        )
+        return {
+            "status": True,
+            "message": "Cleared stuck booking attempt. No Healthians booking existed to cancel.",
+            "booking_id": None,
+        }
 
     if fulfillment_blocks_reschedule(participant):
         raise AppError(
@@ -2670,7 +2712,6 @@ async def cancel_healthians_participant_booking(
             message="Booking is being confirmed, try again shortly",
         )
 
-    booking_id = (await current_booking_id(db, participant)) or ""
     if not booking_id:
         raise AppError(
             status_code=422,
@@ -2708,7 +2749,7 @@ async def cancel_healthians_participant_booking(
             engagement_id=engagement.engagement_id,
             user_id=participant.user_id,
             provider="healthians",
-            api_url=f"{settings.HEALTHIANS_BASE_URL}/toast4health/cancelBooking",
+            api_url=cancel_api_url,
             request_payload=cancel_payload,
             status="failed",
             error_message=str(exc),
@@ -2724,7 +2765,7 @@ async def cancel_healthians_participant_booking(
         engagement_id=engagement.engagement_id,
         user_id=participant.user_id,
         provider="healthians",
-        api_url=f"{settings.HEALTHIANS_BASE_URL}/toast4health/cancelBooking",
+        api_url=cancel_api_url,
         request_payload=cancel_payload,
         response_payload=resp,
         status="success" if resp.get("status") is True else "failed",
@@ -2741,6 +2782,7 @@ async def cancel_healthians_participant_booking(
         db,
         engagement_participant_id=participant.engagement_participant_id,
     )
+    await clear_fulfillment_state(db, participant=participant)
 
     return {
         "status": True,

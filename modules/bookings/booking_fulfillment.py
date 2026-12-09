@@ -90,3 +90,22 @@ def fulfillment_blocks_reschedule(participant: EngagementParticipant) -> bool:
         return False
     val = (raw or "").strip().lower()
     return val in (BOOKING_FULFILLMENT_PENDING, BOOKING_FULFILLMENT_IN_PROGRESS)
+
+
+def fulfillment_in_flight(participant: EngagementParticipant) -> bool:
+    """Alias for pending/in_progress checks used by cancel/reschedule guards."""
+    return fulfillment_blocks_reschedule(participant)
+
+
+async def clear_fulfillment_state(
+    db: AsyncSession,
+    *,
+    participant: EngagementParticipant,
+    error: str | None = None,
+) -> None:
+    """Reset fulfillment columns after cancel or abandoning a stuck attempt."""
+    now = datetime.now(timezone.utc)
+    participant.booking_fulfillment_status = None
+    participant.booking_fulfillment_error = (error[:_FULFILLMENT_ERROR_MAX] if error else None)
+    participant.booking_fulfillment_updated_at = now
+    db.add(participant)

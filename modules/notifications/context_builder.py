@@ -110,6 +110,41 @@ def _participant_block_from_pd(
     }
 
 
+# Event emit blocks that templates may reference (e.g. system.auto_booking_failed).
+EVENT_TEMPLATE_CONTEXT_KEYS = (
+    "emergency",
+    "error",
+    "provider",
+    "booking",
+    "engagement",
+)
+
+
+def extract_event_template_context(context: dict[str, Any] | None) -> dict[str, Any]:
+    """Pull template-facing event blocks out of an emit context."""
+    if not isinstance(context, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in EVENT_TEMPLATE_CONTEXT_KEYS:
+        block = context.get(key)
+        if isinstance(block, dict) and block:
+            out[key] = dict(block)
+    return out
+
+
+def attach_event_template_context(
+    member: dict[str, Any],
+    event_template_context: dict[str, Any] | None,
+) -> None:
+    """Copy emit event blocks onto a dispatch member for template resolution."""
+    if not isinstance(event_template_context, dict):
+        return
+    for key in EVENT_TEMPLATE_CONTEXT_KEYS:
+        block = event_template_context.get(key)
+        if isinstance(block, dict) and block:
+            member[key] = dict(block)
+
+
 def build_member_context(
     member: dict[str, Any],
     *,
@@ -217,7 +252,7 @@ def build_member_context(
             "query_text": str(support_pd.get("query_text") or "").strip(),
         }
 
-    for key in ("engagement", "consultation", "booking"):
+    for key in ("engagement", "consultation", "booking", "emergency", "error", "provider"):
         block = member.get(key)
         if isinstance(block, dict) and block:
             context[key] = {k: v for k, v in block.items() if v is not None}

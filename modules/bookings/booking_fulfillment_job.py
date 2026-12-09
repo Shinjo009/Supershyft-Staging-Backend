@@ -171,17 +171,56 @@ async def run_post_payment_booking_fulfillment(
             engagement_id,
             user_id,
         )
-        results = await booking_service.create_healthians_booking_after_payment(
-            db,
-            members=[member],
-            caller_user_id=caller_user_id,
-            engagement_type_code=engagement_type_code,
-            engagements_service=engagements_service,
-            allow_active_engagement_status=True,
-            preserve_engagement_status=True,
-            payment_already_finalized=True,
-        )
-        result = results[0] if results else {}
+        try:
+            results = await booking_service.create_healthians_booking_after_payment(
+                db,
+                members=[member],
+                caller_user_id=caller_user_id,
+                engagement_type_code=engagement_type_code,
+                engagements_service=engagements_service,
+                allow_active_engagement_status=True,
+                preserve_engagement_status=True,
+                payment_already_finalized=True,
+            )
+            result = results[0] if results else {}
+        except Exception as exc:
+            logger.exception(
+                "fulfillment job: unexpected error engagement_id=%s user_id=%s",
+                engagement_id,
+                user_id,
+            )
+            message = str(exc) or "Provider booking failed"
+            await set_fulfillment_outcome(
+                db,
+                participant=participant,
+                status=BOOKING_FULFILLMENT_FAILED,
+                error=message,
+                increment_attempts=True,
+            )
+            await db.commit()
+            provider_name = str(member.get("provider") or "").strip() or None
+            await emit_auto_booking_failed(
+                db,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                provider=provider_name,
+                exc_or_message=exc,
+                attempt_number=participant.booking_fulfillment_attempts,
+            )
+            await raise_emergency(
+                title="Provider booking failed after payment",
+                source="bookings.post_payment_fulfillment",
+                summary=message,
+                severity="critical",
+                engagement_id=engagement_id,
+                participant_user_id=user_id,
+                provider=provider_name,
+                action_needed="Verify provider booking and participant payment; rebook if needed",
+                db=db,
+                exc=exc,
+            )
+            continue
+
         status = (result.get("status") or "").lower()
         await db.refresh(participant)
 

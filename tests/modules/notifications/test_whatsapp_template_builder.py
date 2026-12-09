@@ -67,6 +67,75 @@ def test_resolve_slots_literal_mustache_interpolates():
     assert resolve_slots(tv, context) == ["Hello Pratheek", "Pratheek"]
 
 
+def test_resolve_slots_auto_booking_failed_camp13_shape():
+    """camp13 / system.auto_booking_failed: emergency slot + [[ ]] literals must resolve."""
+    from modules.notifications.context_builder import (
+        attach_event_template_context,
+        build_member_context,
+        extract_event_template_context,
+    )
+
+    emit_context = {
+        "emergency": {
+            "title": "Auto booking failed",
+            "summary": "Provider booking failed",
+            "occurred_at": "2026-12-09 13:49 IST",
+        },
+        "error": {
+            "error_message": "401 Unauthorized",
+            "api_path": "/createBooking",
+        },
+        "provider": {"name": "healthians"},
+        "participant_details": {
+            "name": "Ada Lovelace",
+            "phone": "919999999999",
+            "email": "ada@example.com",
+        },
+    }
+    member = {
+        "first_name": "Ketan",
+        "last_name": "Kedar",
+        "phone": "919769422110",
+        "email": "ops@example.com",
+        "participant_details": emit_context["participant_details"],
+    }
+    attach_event_template_context(member, extract_event_template_context(emit_context))
+    context = build_member_context(member)
+
+    tv = {
+        "slots": [
+            {"index": 1, "source": "staff.name"},
+            {"index": 2, "source": "emergency.title"},
+            {"index": 3, "source": "emergency.summary"},
+            {
+                "index": 4,
+                "source": "literal",
+                "value": "[[error.error_message]][[error.api_path]][[provider.name]]",
+            },
+            {
+                "index": 5,
+                "source": "literal",
+                "value": "{{participant.name}}{{participant.phone}}{{participant.email}}",
+            },
+            {"index": 6, "source": "emergency.occurred_at"},
+        ]
+    }
+    slots = resolve_slots(tv, context)
+    assert slots[0] == "Ketan Kedar"
+    assert slots[1] == "Auto booking failed"
+    assert slots[2] == "Provider booking failed"
+    assert slots[3] == "401 Unauthorized/createBookinghealthians"
+    assert slots[4].startswith("Ada Lovelace")
+    assert "ada@example.com" in slots[4]
+    assert slots[5] == "2026-12-09 13:49 IST"
+
+
+def test_normalize_bracket_slot_source():
+    context = {"emergency": {"title": "Auto booking failed"}}
+    tv = {"slots": [{"index": 1, "source": "[[emergency.title]]"}]}
+    assert resolve_slots(tv, context) == ["Auto booking failed"]
+
+
 def test_legacy_csv_otp():
     assert build_legacy_message_csv("otp", ["123456"]) == "otp,123456"
 

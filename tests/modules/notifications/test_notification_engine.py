@@ -47,6 +47,51 @@ async def test_emit_resolves_engagement_override(test_db_session):
 
 
 @pytest.mark.asyncio
+async def test_emit_forwards_event_template_context_for_auto_booking_failed(test_db_session):
+    engine = NotificationEngine(
+        binding_resolver=MagicMock(),
+        recipient_resolver=MagicMock(),
+        notifications_service=AsyncMock(),
+        notifications_repository=AsyncMock(),
+    )
+    engine._binding_resolver.resolve = AsyncMock(
+        return_value=[
+            ResolvedBinding(
+                recipient_type="department",
+                notification_services=[{"service_key": "system-auto-booking-failed-whatsapp"}],
+                event_name="Auto booking failed",
+            )
+        ]
+    )
+    engine._recipient_resolver.resolve = AsyncMock(
+        return_value=MagicMock(user_ids=[7], contacts=[])
+    )
+    svc = MagicMock()
+    svc.is_active = True
+    engine._notifications_repository.get_service_by_key = AsyncMock(return_value=svc)
+    engine._notifications_service.dispatch = AsyncMock(return_value={"notification_id": 94385})
+
+    ids = await engine.emit(
+        test_db_session,
+        event_code="system.auto_booking_failed",
+        engagement_id=10,
+        context={
+            "user_id": 1,
+            "emergency": {"title": "Auto booking failed", "summary": "boom"},
+            "error": {"error_message": "401"},
+            "provider": {"name": "healthians"},
+        },
+    )
+    assert ids == [94385]
+    payload = engine._notifications_service.dispatch.await_args.kwargs["payload"]
+    assert payload.event_template_context == {
+        "emergency": {"title": "Auto booking failed", "summary": "boom"},
+        "error": {"error_message": "401"},
+        "provider": {"name": "healthians"},
+    }
+
+
+@pytest.mark.asyncio
 async def test_emit_payload_binding_uses_dispatch_to_contacts(test_db_session):
     engine = NotificationEngine(
         binding_resolver=MagicMock(),

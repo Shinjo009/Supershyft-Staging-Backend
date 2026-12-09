@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.engagement_notifications.service_config import extract_service_keys, get_external_link_for_service
 from modules.notifications.binding_resolver import BindingResolver
+from modules.notifications.context_builder import extract_event_template_context
 from modules.notifications.deliverable_contact import is_deliverable_email
 from modules.notifications.events_catalog import get_event, map_legacy_event_code
 from modules.notifications.recipient_resolver import RecipientResolver
@@ -72,6 +73,7 @@ class NotificationEngine:
         otp = context.get("otp")
         assessment_instance_id = context.get("assessment_instance_id")
         external_link = context.get("external_link")
+        event_template_context = extract_event_template_context(context)
 
         scoped_service_key = str(context.get("service_key") or "").strip() or None
         otp_notify_all = context.get("otp_notify_all_channels") is True
@@ -171,6 +173,7 @@ class NotificationEngine:
                             otp=str(otp) if otp is not None else None,
                             assessment_instance_id=assessment_instance_id,
                             external_link=ext_link,
+                            event_template_context=event_template_context or None,
                         )
                         updates: dict = {}
                         if session_details is not None:
@@ -203,6 +206,7 @@ class NotificationEngine:
                                 else None
                             ),
                             consultation=consultation if isinstance(consultation, dict) else None,
+                            event_template_context=event_template_context or None,
                         )
                         nid = result.get("notification_id")
                         if nid is not None:

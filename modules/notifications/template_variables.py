@@ -32,9 +32,11 @@ def _get_nested(context: dict[str, Any], path: str) -> str:
 
 
 def _normalize_slot_source(source: str) -> str:
-    """Accept admin-style `{{user.first_name}}` stored as source instead of a context path."""
+    """Accept admin-style `{{user.first_name}}` / `[[path]]` stored as source instead of a path."""
     trimmed = source.strip()
-    match = re.fullmatch(r"\{\{([^}]+)\}\}", trimmed)
+    match = re.fullmatch(r"\{\{([^}]+)\}\}", trimmed) or re.fullmatch(
+        r"\[\[([^\]]+)\]\]", trimmed
+    )
     if match:
         return _expand_email_placeholder(match.group(1).strip())
     return trimmed
@@ -214,10 +216,11 @@ def interpolate_email_template(text: str, context: dict[str, Any]) -> str:
         return text
 
     def replacer(match: re.Match[str]) -> str:
-        raw = match.group(1).strip()
+        raw = (match.group(1) or match.group(2) or "").strip()
         if raw == "otp.digit_boxes":
             return render_otp_digit_boxes_html(context)
         inner = _expand_email_placeholder(raw)
         return _get_nested(context, inner)
 
-    return re.sub(r"\{\{([^}]+)\}\}", replacer, text)
+    # Support both {{path}} and mistaken [[path]] from the admin UI.
+    return re.sub(r"\{\{([^}]+)\}\}|\[\[([^\]]+)\]\]", replacer, text)
