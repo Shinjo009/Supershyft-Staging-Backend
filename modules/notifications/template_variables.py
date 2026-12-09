@@ -54,7 +54,7 @@ def _salvage_empty_placeholder_literal(context: dict[str, Any]) -> str:
         value = _get_nested(context, path)
         if value:
             return value
-    return "n/a"
+    return "none"
 
 
 def resolve_slot(slot: dict[str, Any], context: dict[str, Any]) -> str:

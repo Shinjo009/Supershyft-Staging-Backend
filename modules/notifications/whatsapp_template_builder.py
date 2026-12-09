@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from core.exceptions import AppError
@@ -16,6 +17,23 @@ from modules.notifications.template_variables import (
 from modules.notifications.whatapi_client import WhatApiClient
 
 _OTP_WHATSAPP_SERVICE_KEYS = frozenset({"whatapi-otp", "send-otp-whatsapp"})
+_MULTI_SPACE_RE = re.compile(r" {5,}")
+_WHATSAPP_PARAM_MAX_LEN = 1024
+
+
+def sanitize_whatsapp_template_param(text: str, *, max_len: int = _WHATSAPP_PARAM_MAX_LEN) -> str:
+    """Meta rejects newlines/tabs and >4 consecutive spaces in template body params (#132018)."""
+    cleaned = (
+        str(text or "")
+        .replace("\r\n", " ")
+        .replace("\n", " ")
+        .replace("\r", " ")
+        .replace("\t", " ")
+    )
+    cleaned = _MULTI_SPACE_RE.sub("    ", cleaned).strip()
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3] + "..."
+    return cleaned
 
 
 def _is_otp_whatsapp_service(svc: NotificationService) -> bool:
@@ -188,9 +206,9 @@ async def build_whatsapp_send_payload(
     if slot_values:
         body_params: list[dict[str, str]] = []
         for index, value in enumerate(slot_values, start=1):
-            text = str(value or "").strip()
+            text = sanitize_whatsapp_template_param(str(value or ""))
             if not text:
-                # Meta rejects empty body params; OTP must stay strict, alerts can use n/a.
+                # Meta rejects empty body params; OTP must stay strict.
                 if _is_otp_whatsapp_service(svc):
                     raise AppError(
                         status_code=400,
@@ -200,7 +218,8 @@ async def build_whatsapp_send_payload(
                             f"'{canonical_name}' — check service template_variables mapping"
                         ),
                     )
-                text = "n/a"
+                # Avoid Meta-discouraged placeholders like "n/a".
+                text = "none"
             body_params.append({"type": "text", "text": text})
         components.append({"type": "body", "parameters": body_params})
 

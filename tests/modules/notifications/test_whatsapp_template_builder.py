@@ -16,6 +16,66 @@ from modules.notifications.template_variables import (
 from modules.notifications.whatsapp_template_builder import build_whatsapp_send_payload
 
 
+def test_sanitize_whatsapp_template_param_strips_newlines_and_tabs():
+    from modules.notifications.whatsapp_template_builder import sanitize_whatsapp_template_param
+
+    raw = (
+        "Client error '401 Unauthorized' for url 'https://example.com/x'\n"
+        "For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401"
+    )
+    cleaned = sanitize_whatsapp_template_param(raw)
+    assert "\n" not in cleaned
+    assert "\t" not in cleaned
+    assert "401 Unauthorized" in cleaned
+    assert "     " not in cleaned
+
+
+@pytest.mark.asyncio
+async def test_build_whatsapp_send_payload_sanitizes_newline_body_params():
+    """Meta #132018: newlines in body params make queued messages fail delivery."""
+    client = MagicMock()
+    client.fetch_message_template = AsyncMock(
+        return_value={
+            "data": [
+                {
+                    "name": "camp13",
+                    "language": "en",
+                    "components": [{"type": "BODY", "text": "{{1}} {{2}} {{3}}"}],
+                }
+            ]
+        }
+    )
+    svc = NotificationService(
+        service_key="system-auto-booking-failed-whatsapp",
+        display_name="Auto booking failed",
+        channel="whatsapp",
+        template_name="camp13",
+        template_variables={
+            "slots": [
+                {"index": 1, "source": "staff.name"},
+                {"index": 2, "source": "emergency.title"},
+                {"index": 3, "source": "emergency.summary"},
+            ]
+        },
+    )
+    member = {
+        "first_name": "Harshili",
+        "last_name": "",
+        "emergency": {
+            "title": "Auto booking failed",
+            "summary": "Client error '401'\nFor more information check: https://x",
+        },
+    }
+
+    _, components, _ = await build_whatsapp_send_payload(client, svc, member=member)
+    body = next(c for c in components if c.get("type") == "body")
+    texts = [p["text"] for p in body["parameters"]]
+    assert texts[0] == "Harshili"
+    assert texts[1] == "Auto booking failed"
+    assert "\n" not in texts[2]
+    assert "401" in texts[2]
+
+
 def test_resolve_slots_otp():
     context = {"otp": {"otp": "654321"}, "user": {"first_name": "A"}}
     tv = {"slots": [{"index": 1, "source": "otp.otp"}]}
