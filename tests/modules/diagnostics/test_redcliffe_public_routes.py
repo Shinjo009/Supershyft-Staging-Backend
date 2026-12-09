@@ -101,7 +101,12 @@ async def test_public_serviceability_includes_redcliffe(async_client, test_db_se
     ), patch(
         "modules.diagnostics.public_service.enrich_location_fields",
         new_callable=AsyncMock,
-        return_value={"latitude": 28.6, "longitude": 77.2, "city": "Delhi"},
+        return_value={
+            "latitude": 28.6,
+            "longitude": 77.2,
+            "city": "Delhi",
+            "geocoded_pincode": "110001",
+        },
     ):
         response = await async_client.post(
             "/diagnostics/public/serviceability",

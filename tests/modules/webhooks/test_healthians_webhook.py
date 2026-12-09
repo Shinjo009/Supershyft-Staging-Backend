@@ -8,6 +8,11 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select, text
 
+from db.column_types import STATUS_INTEGRATION_SYNC
+from modules.bookings.booking_fulfillment import (
+    BOOKING_FULFILLMENT_PENDING,
+    BOOKING_FULFILLMENT_SUCCEEDED,
+)
 from modules.engagements.blood_booking_enums import BloodBookingRelation, BloodBookingStatus
 from modules.engagements.models import Engagement, EngagementParticipant, ParticipantBloodBooking
 from modules.users.models import User
@@ -278,11 +283,21 @@ async def _seed_participant(
             engagement_participant_id=engagement_participant_id,
             engagement_id=engagement_id,
             user_id=user_id,
-            engagement_date=date(2026, 5, 1),
-            slot_start_time=time(10, 0),
-            booking_id=booking_id,
+            booked_by_user_id=user_id,
         )
     )
+    await test_db_session.flush()
+    if booking_id:
+        test_db_session.add(
+            ParticipantBloodBooking(
+                engagement_participant_id=engagement_participant_id,
+                booking_id=booking_id,
+                relation=BloodBookingRelation.primary.value,
+                status=BloodBookingStatus.active.value,
+                collection_date=date(2026, 5, 1),
+                collection_time=time(10, 0),
+            )
+        )
     await test_db_session.commit()
 
 
@@ -344,7 +359,7 @@ async def test_receive_creates_inbound_sync_log(async_client, test_db_session, m
     assert row["user_id"] is None
     assert row["api_endpoint_url"] == "/webhooks/healthians"
     assert row["request_payload"]["booking_id"] == payload["booking_id"]
-    assert row["status"] == "success"
+    assert row["status"] == STATUS_INTEGRATION_SYNC["success"]
     assert row["response_payload"]["received"] is True
     assert row["error_message"] is None
 
@@ -619,7 +634,7 @@ async def test_receive_unknown_booking_id(async_client, test_db_session, monkeyp
     row = result.mappings().one()
     assert row["engagement_id"] is None
     assert row["user_id"] is None
-    assert row["status"] == "success"
+    assert row["status"] == STATUS_INTEGRATION_SYNC["success"]
 
 
 @pytest.mark.asyncio
@@ -690,7 +705,7 @@ async def test_forward_creates_outbound_sync_logs(async_client, test_db_session,
     assert rows[0]["api_endpoint_url"] == "https://forward-one.test/hook"
     assert rows[1]["api_endpoint_url"] == "https://forward-two.test/hook"
     assert rows[0]["request_payload"]["booking_id"] == payload["booking_id"]
-    assert rows[0]["status"] == "success"
+    assert rows[0]["status"] == STATUS_INTEGRATION_SYNC["success"]
     assert rows[0]["response_payload"] == {"message": "ok"}
 
 
@@ -723,7 +738,7 @@ async def test_forward_failure_logged(async_client, test_db_session, monkeypatch
             "ORDER BY sync_log_id DESC LIMIT 1"
         )
     )
-    assert inbound.mappings().one()["status"] == "success"
+    assert inbound.mappings().one()["status"] == STATUS_INTEGRATION_SYNC["success"]
 
     outbound = await test_db_session.execute(
         text(
@@ -734,9 +749,57 @@ async def test_forward_failure_logged(async_client, test_db_session, monkeypatch
         )
     )
     row = outbound.mappings().one()
-    assert row["status"] == "failed"
+    assert row["status"] == STATUS_INTEGRATION_SYNC["failed"]
     assert "webhook failed" in row["error_message"]
     assert row["response_payload"] is None
+
+
+@pytest.mark.asyncio
+async def test_bs005_promotes_booking_fulfillment_status(
+    async_client, test_db_session, monkeypatch
+):
+    monkeypatch.setattr(
+        "modules.webhooks.sender.service.settings.HEALTHIANS_WEBHOOK_FORWARD_URL",
+        "",
+    )
+    await _seed_engagement(test_db_session, engagement_id=9799, engagement_code="ENG9799")
+    await _seed_user(test_db_session, user_id=9799)
+    test_db_session.add(
+        EngagementParticipant(
+            engagement_participant_id=97990,
+            engagement_id=9799,
+            user_id=9799,
+            booked_by_user_id=9799,
+            booking_fulfillment_status=BOOKING_FULFILLMENT_PENDING,
+        )
+    )
+    await test_db_session.flush()
+    test_db_session.add(
+        ParticipantBloodBooking(
+            engagement_participant_id=97990,
+            booking_id="1387716659799",
+            relation=BloodBookingRelation.primary.value,
+            status=BloodBookingStatus.active.value,
+            collection_date=date(2026, 5, 1),
+        )
+    )
+    await test_db_session.commit()
+
+    response = await async_client.post(
+        "/webhooks/healthians",
+        json=_sample_payload(booking_id="1387716659799"),
+    )
+    assert response.status_code == 200, response.text
+
+    status_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT booking_fulfillment_status FROM engagement_participants "
+                "WHERE engagement_participant_id = 97990"
+            )
+        )
+    ).one()
+    assert status_row.booking_fulfillment_status == BOOKING_FULFILLMENT_SUCCEEDED
 
 
 @pytest.mark.asyncio

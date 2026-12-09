@@ -1099,6 +1099,13 @@ class ConsoleService:
             booking_id=str(healthians_booking_id),
             collected_at=collected_at,
         )
+        from modules.bookings.booking_fulfillment import mark_fulfillment_succeeded_if_booked
+
+        await mark_fulfillment_succeeded_if_booked(
+            db,
+            participant=participant,
+            booking_id=str(healthians_booking_id),
+        )
 
         result = {
             "status": booking_response.get("status"),

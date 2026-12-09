@@ -373,6 +373,45 @@ class WebhooksReceiverService:
             parent_booking_id=ref,
         )
 
+    async def _maybe_sync_fulfillment_from_healthians_webhook(
+        self,
+        db: AsyncSession,
+        *,
+        participant: EngagementParticipant,
+        payload: dict,
+    ) -> None:
+        from modules.bookings.booking_fulfillment import (
+            BOOKING_FULFILLMENT_IN_PROGRESS,
+            BOOKING_FULFILLMENT_PENDING,
+            mark_fulfillment_succeeded_if_booked,
+        )
+        from modules.engagements.blood_bookings_access import (
+            current_booking_id,
+            get_or_create_current,
+        )
+
+        primary = str(payload.get("booking_id") or "").strip()
+
+        if _is_healthians_new_booking_webhook(payload):
+            existing = await current_booking_id(db, participant)
+            if not existing and primary:
+                coll = await get_or_create_current(db, participant)
+                coll.booking_id = primary
+                if not (coll.barcode or "").strip():
+                    coll.barcode = primary
+                db.add(coll)
+                await db.flush()
+            await mark_fulfillment_succeeded_if_booked(
+                db,
+                participant=participant,
+                booking_id=primary or None,
+            )
+            return
+
+        status = (getattr(participant, "booking_fulfillment_status", None) or "").strip().lower()
+        if status in (BOOKING_FULFILLMENT_PENDING, BOOKING_FULFILLMENT_IN_PROGRESS):
+            await mark_fulfillment_succeeded_if_booked(db, participant=participant)
+
     @staticmethod
     async def _participant_collection_schedule(
         db: AsyncSession,
@@ -483,6 +522,11 @@ class WebhooksReceiverService:
                     payload=payload_dict,
                 )
             await self._maybe_insert_resample_booking(
+                db,
+                participant=participant,
+                payload=payload_dict,
+            )
+            await self._maybe_sync_fulfillment_from_healthians_webhook(
                 db,
                 participant=participant,
                 payload=payload_dict,
