@@ -612,7 +612,7 @@ async def enrich_location_fields(
         geocoded["address"] = fields["address"]
 
     merged = merge_location_fields(fields, geocoded)
-    # geocoded_pincode: postal code from geocoder only (serviceability pincode gate; not merged into pincode).
+    # geocoded_pincode: postal code from geocoder only (not merged into caller pincode).
     raw_pc = geocoded.get("pincode")
     pc_str = str(raw_pc).strip() if raw_pc is not None else ""
     merged["geocoded_pincode"] = pc_str or None
