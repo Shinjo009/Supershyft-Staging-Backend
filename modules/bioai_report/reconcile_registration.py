@@ -28,8 +28,9 @@ from modules.bioai_report.pdf_registration import (
     bioai_register_audit_endpoint_urls,
     extract_slug_from_report_url,
     is_bio_ai_reports_permanent_url,
+    trusted_s3_key_for_existing_report,
 )
-from modules.reports.report_timestamps import set_bioai_report_url
+from modules.reports.report_timestamps import set_bioai_report_s3_key, set_bioai_report_url
 from modules.reports.repository import ReportsRepository
 
 logger = logging.getLogger(__name__)
@@ -232,8 +233,14 @@ async def reconcile_bioai_registration_from_audit(
         return summary
 
     set_bioai_report_url(ihr, url)
-    # Do not set report_s3_key from an unverified Hostinger observation — H1-safe clear
-    # is left to delivery callers when keys are stale; reconciliation only sets URL.
+    # Never set report_s3_key from an unverified Hostinger observation. Keep an
+    # existing key only when it is the S3 copy of the verified slug; otherwise
+    # clear it so delivery falls back to the verified URL (H1-safe).
+    trusted_key, _ = trusted_s3_key_for_existing_report(
+        report_url=url,
+        stored_s3_key=getattr(ihr, "report_s3_key", None),
+    )
+    set_bioai_report_s3_key(ihr, trusted_key)
     await db.flush()
 
     prior_payload = dict(resp) if isinstance(resp, dict) else {}

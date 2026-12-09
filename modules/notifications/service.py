@@ -48,7 +48,10 @@ from modules.reports.blood_booking_reports import (
     list_archived_diagnostic_report_sources,
     list_archived_diagnostic_urls,
 )
-from modules.reports.blood_report_archival import is_persistable_blood_report_url
+from modules.reports.blood_report_archival import (
+    is_persistable_blood_report_url,
+    trusted_blood_s3_key,
+)
 from modules.reports.blood_report_resolver import resolve_blood_report_url
 from modules.reports.report_download_url import resolve_report_url_for_notification_channel
 
@@ -384,14 +387,20 @@ class NotificationsService:
                             message=f"Blood report URL not available for user_id={user.user_id}",
                         )
                     legacy_blood_url = str(url).strip()
-                    # Shared member context: presign for WhatsApp/Meta only; email keeps legacy.
-                    download_url = resolve_report_url_for_notification_channel(
-                        channel=svc.channel,
-                        s3_key=(
+                    # Use the stored key only when it is the S3 copy of this URL; a
+                    # stale/mismatched key would deliver a different PDF.
+                    blood_key = trusted_blood_s3_key(
+                        legacy_blood_url,
+                        (
                             getattr(blood_root, "diagnostic_report_s3_key", None)
                             if blood_root is not None
                             else None
                         ),
+                    )
+                    # Shared member context: presign for WhatsApp/Meta only; email keeps legacy.
+                    download_url = resolve_report_url_for_notification_channel(
+                        channel=svc.channel,
+                        s3_key=blood_key,
                         legacy_url=legacy_blood_url,
                     )
                     if not download_url:
@@ -430,16 +439,10 @@ class NotificationsService:
                                     (source.s3_key, None, source.legacy_url)
                                     for source in archived_sources
                                 ]
-                            else:
-                                root_key = (
-                                    getattr(blood_root, "diagnostic_report_s3_key", None)
-                                    if blood_root is not None
-                                    else None
-                                )
-                                if root_key:
-                                    member["_email_blood_attachment_sources"] = [
-                                        (root_key, None, legacy_blood_url)
-                                    ]
+                            elif blood_key:
+                                member["_email_blood_attachment_sources"] = [
+                                    (blood_key, None, legacy_blood_url)
+                                ]
                         else:
                             archived_urls = await list_archived_diagnostic_urls(
                                 db,
@@ -447,12 +450,10 @@ class NotificationsService:
                             )
                             if archived_urls:
                                 member["blood_report_urls"] = archived_urls
-                    elif channel_norm == "email" and blood_root is not None:
-                        root_key = getattr(blood_root, "diagnostic_report_s3_key", None)
-                        if root_key:
-                            member["_email_blood_attachment_sources"] = [
-                                (root_key, None, legacy_blood_url)
-                            ]
+                    elif channel_norm == "email" and blood_key:
+                        member["_email_blood_attachment_sources"] = [
+                            (blood_key, None, legacy_blood_url)
+                        ]
                 if svc.require_bio_ai_report_url:
                     if svc.require_blood_report_url:
                         ihr = await self._repo.get_health_report_for_instance(
@@ -515,12 +516,22 @@ class NotificationsService:
                             message=f"BioAI report URL not available for user_id={user.user_id}",
                         )
                     legacy_bio_url = str(bio_url).strip()
+                    # Use the stored key only when it is the S3 copy of this URL's
+                    # slug; a stale/mismatched key would deliver a different PDF.
+                    from modules.bioai_report.pdf_registration import (
+                        trusted_s3_key_for_existing_report,
+                    )
+
+                    bio_key, _ = trusted_s3_key_for_existing_report(
+                        report_url=legacy_bio_url,
+                        stored_s3_key=(
+                            getattr(ihr, "report_s3_key", None) if ihr is not None else None
+                        ),
+                    )
                     # Shared member context: presign for WhatsApp/Meta only; email keeps legacy.
                     bio_download_url = resolve_report_url_for_notification_channel(
                         channel=svc.channel,
-                        s3_key=(
-                            getattr(ihr, "report_s3_key", None) if ihr is not None else None
-                        ),
+                        s3_key=bio_key,
                         legacy_url=legacy_bio_url,
                     )
                     if not bio_download_url:
@@ -531,11 +542,8 @@ class NotificationsService:
                         )
                     member["bio_ai_report_url"] = bio_download_url
                     if (svc.channel or "").strip().lower() == "email":
-                        bio_key = (
-                            getattr(ihr, "report_s3_key", None) if ihr is not None else None
-                        )
                         if bio_key:
-                            member["_email_bio_ai_attachment_s3_key"] = str(bio_key).strip()
+                            member["_email_bio_ai_attachment_s3_key"] = bio_key
                             member["_email_bio_ai_attachment_legacy_url"] = legacy_bio_url
 
             # Email-only: attach Blood/Bio-AI PDFs from private S3 when keys exist.

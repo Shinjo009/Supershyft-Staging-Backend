@@ -13,7 +13,10 @@ from modules.engagements.blood_bookings_repository import BloodBookingsRepositor
 from modules.engagements.models import EngagementParticipant, ParticipantBloodBooking
 from core.exceptions import AppError
 from modules.reports.blood_parameters_schemas import has_usable_provider_blood_parameters
-from modules.reports.blood_report_archival import is_persistable_blood_report_url
+from modules.reports.blood_report_archival import (
+    is_persistable_blood_report_url,
+    trusted_blood_s3_key,
+)
 
 
 @dataclass(frozen=True)
@@ -126,7 +129,9 @@ async def list_archived_diagnostic_report_sources(
         if legacy in seen_legacy:
             continue
         seen_legacy.add(legacy)
-        key = (getattr(root, "diagnostic_report_s3_key", None) or "").strip() or None
+        # A key that is not the S3 copy of ``legacy`` would deliver another PDF;
+        # drop it so delivery falls back to the stored URL.
+        key = trusted_blood_s3_key(legacy, getattr(root, "diagnostic_report_s3_key", None))
         sources.append(ArchivedDiagnosticReportSource(legacy_url=legacy, s3_key=key))
     return sources
 

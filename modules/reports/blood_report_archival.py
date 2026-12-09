@@ -54,6 +54,21 @@ def is_persistable_blood_report_url(url: str | None) -> bool:
     return lower.startswith("http://") or lower.startswith("https://")
 
 
+def trusted_blood_s3_key(url: str | None, s3_key: str | None) -> str | None:
+    """Return ``s3_key`` only when it is the S3 copy of the archived ``url``.
+
+    Archival writes ``<BLOOD_REPORTS_BASE_URL>/<name>.pdf`` and uploads the same
+    bytes to ``blood/<name>.pdf``. A key that does not match the URL's file name
+    belongs to a different PDF, so it is dropped and delivery falls back to
+    ``url``. Non-archived URLs (DEBUG/Healthians) never have a trusted key.
+    """
+    cleaned = (s3_key or "").strip() or None
+    if cleaned is None or not is_archived_blood_report_url(url):
+        return None
+    expected = "blood/" + url.strip().rsplit("/", 1)[1]
+    return cleaned if cleaned == expected else None
+
+
 def generate_blood_report_filename() -> str:
     """Return a random 16-character alphanumeric filename (without extension)."""
     return "".join(secrets.choice(_FILENAME_ALPHABET) for _ in range(_FILENAME_LENGTH))
@@ -179,7 +194,9 @@ async def resolve_blood_report_archive_result(
     """Resolve both the legacy URL and optional S3 key for a Blood report."""
     healthians = (healthians_url or "").strip()
     existing = (existing_url or "").strip()
-    existing_key = (existing_s3_key or "").strip() or None
+    # Reuse a stored key only when it is the S3 copy of ``existing``; callers may
+    # pair a new provider URL with the row's previous key.
+    existing_key = trusted_blood_s3_key(existing, existing_s3_key)
 
     if not is_full_report:
         if existing and is_persistable_blood_report_url(existing):
