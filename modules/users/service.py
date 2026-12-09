@@ -2991,13 +2991,23 @@ class UsersService:
         await db.flush()
 
         assessment_instance = None
-        if bool(time_slot.paid):
-            if self._assessments_service is None:
-                raise RuntimeError("Assessments service is required")
-            assessment_instance = await self._engagements_service.ensure_assessment_instances_for_participant(
+        if self._assessments_service is None:
+            raise RuntimeError("Assessments service is required")
+        await self._engagements_service.ensure_assessment_instances_for_participant(
+            db,
+            engagement=engagement,
+            user_id=user.user_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            endpoint=endpoint,
+            require_paid=False,
+        )
+        if engagement.assessment_package_id is not None:
+            assessment_instance = await self._assessments_service.ensure_instance_assigned(
                 db,
-                engagement=engagement,
                 user_id=user.user_id,
+                engagement_id=engagement.engagement_id,
+                package_id=engagement.assessment_package_id,
                 ip_address=ip_address,
                 user_agent=user_agent,
                 endpoint=endpoint,
@@ -3032,7 +3042,13 @@ class UsersService:
 
         fresh_user = await self._repository.get_user_by_id(db, user.user_id)
         profile_id = (fresh_user.metsights_profile_id or "").strip() if fresh_user else ""
-        if profile_id and engagement.enroll_for_fitprint_full and self._metsights_service is not None:
+        participant_paid = bool(time_slot.paid)
+        if (
+            participant_paid
+            and profile_id
+            and engagement.enroll_for_fitprint_full
+            and self._metsights_service is not None
+        ):
             try:
                 fitprint_package = await self._assessments_service.get_package_by_assessment_type_code(
                     db,
@@ -3066,11 +3082,10 @@ class UsersService:
                     str(exc),
                 )
 
-        # Create the primary Metsights record whenever the user has a profile.
-        # Unpaid slots have no assessment instance yet; creating the record here
-        # would assign an assessment before payment, so wait until one exists.
+        # Create the primary Metsights record when paid and user has a profile.
         if (
-            profile_id
+            participant_paid
+            and profile_id
             and self._metsights_service is not None
             and assessment_instance is not None
             and not (assessment_instance.metsights_record_id or "").strip()

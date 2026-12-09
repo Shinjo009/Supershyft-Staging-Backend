@@ -153,7 +153,7 @@ async def _reload_user(test_db_session, user_id: int) -> User:
 
 
 @pytest.mark.asyncio
-async def test_notify_family_onboard_gift_dispatches_four_services(test_db_session, monkeypatch):
+async def test_notify_family_onboard_gift_dispatches_email_only(test_db_session, monkeypatch):
     await _seed_gift_services(test_db_session)
     await _seed_engagement(test_db_session, engagement_id=88099)
     deliver_calls: list[dict] = []
@@ -193,7 +193,7 @@ async def test_notify_family_onboard_gift_dispatches_four_services(test_db_sessi
         discount_code="SUPERDIWALI",
     )
 
-    assert len(deliver_calls) == 4
+    assert len(deliver_calls) == 2
     rows = (
         await test_db_session.execute(
             text(
@@ -202,13 +202,15 @@ async def test_notify_family_onboard_gift_dispatches_four_services(test_db_sessi
             {"eid": 88099},
         )
     ).scalars().all()
-    assert set(rows) == set(_KEYS)
+    assert set(rows) == {SENDER_EMAIL_KEY, RECEIVER_EMAIL_KEY}
+    assert SENDER_WHATSAPP_KEY not in rows
+    assert RECEIVER_WHATSAPP_KEY not in rows
 
     receiver_calls = [
-        c for c in deliver_calls if RECEIVER_WHATSAPP_KEY == _call_service_key(c)
+        c for c in deliver_calls if RECEIVER_EMAIL_KEY == _call_service_key(c)
     ]
     sender_calls = [
-        c for c in deliver_calls if SENDER_WHATSAPP_KEY == _call_service_key(c)
+        c for c in deliver_calls if SENDER_EMAIL_KEY == _call_service_key(c)
     ]
     assert len(receiver_calls) == 1
     assert len(sender_calls) == 1
@@ -335,10 +337,11 @@ async def test_receiver_gift_card_skipped_without_mapped_coupon(test_db_session,
 
     assert call_count["n"] == 0
     receiver_calls = [
-        c for c in deliver_calls if RECEIVER_WHATSAPP_KEY == _call_service_key(c)
+        c for c in deliver_calls if RECEIVER_EMAIL_KEY == _call_service_key(c)
     ]
     assert len(receiver_calls) == 1
     assert receiver_calls[0]["participant_details"]["gift_url"] == GIFT_URL
+    assert not any(RECEIVER_WHATSAPP_KEY == _call_service_key(c) for c in deliver_calls)
 
     sync_count = (
         await test_db_session.execute(
@@ -404,10 +407,11 @@ async def test_receiver_gift_card_api_failure_falls_back_to_app_url(test_db_sess
     )
 
     receiver_calls = [
-        c for c in deliver_calls if RECEIVER_WHATSAPP_KEY == _call_service_key(c)
+        c for c in deliver_calls if RECEIVER_EMAIL_KEY == _call_service_key(c)
     ]
     assert len(receiver_calls) == 1
     assert receiver_calls[0]["participant_details"]["gift_url"] == GIFT_URL
+    assert not any(RECEIVER_WHATSAPP_KEY == _call_service_key(c) for c in deliver_calls)
 
     failed_row = (
         await test_db_session.execute(
@@ -471,7 +475,9 @@ async def test_notify_skips_receiver_email_for_plus_alias(test_db_session, monke
         )
     ).scalars().all()
     assert RECEIVER_EMAIL_KEY not in rows
-    assert len(rows) == 3
+    assert RECEIVER_WHATSAPP_KEY not in rows
+    assert SENDER_WHATSAPP_KEY not in rows
+    assert set(rows) == {SENDER_EMAIL_KEY}
 
 
 @pytest.mark.asyncio
@@ -579,5 +585,5 @@ async def test_notify_dedup_skips_second_send(test_db_session, monkeypatch):
             {"eid": 88399},
         )
     ).scalar_one()
-    assert first_count == 4
+    assert first_count == 2
     assert second_count == first_count

@@ -250,7 +250,12 @@ async def notify_family_onboard_gift(
     discount_code: str | None = None,
     bio_ai_reports_client: BioAiReportsClient | None = None,
 ) -> None:
-    """Best-effort gift notifications after family-onboard payment confirm."""
+    """Best-effort gift emails after family-onboard payment confirm.
+
+    WhatsApp gift messages are owned by ``payments.completed`` discount bindings
+    (Christmas / SUPER99 / etc.). Emitting the hardcoded Diwali WhatsApp keys here
+    duplicated those messages and sent the wrong occasion copy.
+    """
     if notifications_service is None:
         return
 
@@ -267,74 +272,31 @@ async def notify_family_onboard_gift(
         discount_code=discount_code,
         bio_ai_reports_client=bio_ai_reports_client,
     )
-    receiver_wa_details = {**base_details, "gift_url": receiver_gift_url}
+    receiver_email_details = {**base_details, "gift_url": receiver_gift_url}
+    send_receiver_email = not _should_skip_receiver_email(recipient, booker)
     booker_id = int(booker.user_id)
     recipient_id = int(recipient.user_id)
 
-    from modules.notifications.engine import NotificationEngine
-
-    engine = NotificationEngine(
+    # Direct dispatch (not engine.emit): WhatsApp gift copy is owned by
+    # payments.completed discount bindings; never send hardcoded Diwali WA keys.
+    await _dispatch_one(
+        db,
         notifications_service=notifications_service,
         notifications_repository=repo,
+        service_key=SENDER_EMAIL_KEY,
+        user_id=booker_id,
+        engagement_id=eid,
+        participant_details=base_details,
     )
-    receiver_keys = [RECEIVER_WHATSAPP_KEY]
-    if not _should_skip_receiver_email(recipient, booker):
-        receiver_keys.append(RECEIVER_EMAIL_KEY)
-
-    sender_keys_to_emit: list[str] = []
-    for service_key in (SENDER_WHATSAPP_KEY, SENDER_EMAIL_KEY):
-        gift_event = _EVENT_BY_SERVICE_KEY.get(service_key, "family.gift_sent")
-        skip_reason = await should_skip_notification(
+    if send_receiver_email:
+        await _dispatch_one(
             db,
-            event_code=gift_event,
-            user_id=booker_id,
-            engagement_id=eid,
-            repository=repo,
-            service_key=service_key,
-        )
-        if not skip_reason:
-            sender_keys_to_emit.append(service_key)
-    if sender_keys_to_emit:
-        await engine.emit(
-            db,
-            event_code="family.gift_sent",
-            engagement_id=eid,
-            recipient_types=["booker"],
-            context={
-                "booker_user_id": booker_id,
-                "user_id": booker_id,
-                "participant_details": base_details,
-                "fallback_service_keys": sender_keys_to_emit,
-            },
-        )
-
-    receiver_keys_to_emit: list[str] = []
-    for service_key in receiver_keys:
-        gift_event = _EVENT_BY_SERVICE_KEY.get(service_key, "family.gift_received")
-        skip_reason = await should_skip_notification(
-            db,
-            event_code=gift_event,
+            notifications_service=notifications_service,
+            notifications_repository=repo,
+            service_key=RECEIVER_EMAIL_KEY,
             user_id=recipient_id,
             engagement_id=eid,
-            repository=repo,
-            service_key=service_key,
-        )
-        if not skip_reason:
-            receiver_keys_to_emit.append(service_key)
-    for service_key in receiver_keys_to_emit:
-        await engine.emit(
-            db,
-            event_code="family.gift_received",
-            engagement_id=eid,
-            recipient_types=["members"],
-            context={
-                "user_id": recipient_id,
-                "user_ids": [recipient_id],
-                "members": [{"user_id": recipient_id}],
-                "participant_details": receiver_wa_details,
-                "fallback_service_keys": [service_key],
-                "service_key": service_key,
-            },
+            participant_details=receiver_email_details,
         )
 
 

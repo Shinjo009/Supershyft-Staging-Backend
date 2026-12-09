@@ -2741,6 +2741,7 @@ class EngagementsService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
+        require_paid: bool = True,
     ) -> list[Any]:
         """Idempotently assign engagement assessment package(s) for a participant.
 
@@ -2756,7 +2757,7 @@ class EngagementsService:
             user_id=user_id,
             engagement_id=int(engagement.engagement_id),
         )
-        if participant is not None:
+        if participant is not None and require_paid:
             from modules.engagements.participant_eligibility import ensure_participant_paid
 
             ensure_participant_paid(participant)

@@ -258,9 +258,27 @@ async def test_public_onboard_enrolls_fitprint_before_primary(async_client, test
 
     response = await async_client.post("/users/public/onboard", json=payload)
     assert response.status_code == 200, response.text
-    assert "7" in record_order
-    assert "2" in record_order
-    assert record_order.index("7") < record_order.index("2")
+    data = response.json()["data"]
+    assert data["assessment_instance_id"] is not None
+    assert data.get("metsights_record_id") in (None, "")
+    # Unpaid public onboard creates local instances only; Metsights records defer until payment.
+    assert record_order == []
+
+    instance_rows = (
+        await test_db_session.execute(
+            text(
+                "SELECT package_id, metsights_record_id FROM assessment_instances "
+                "WHERE user_id = :uid AND engagement_id = :eid ORDER BY package_id"
+            ),
+            {"uid": data["user_id"], "eid": data["engagement_id"]},
+        )
+    ).all()
+    package_ids = {int(r.package_id) for r in instance_rows}
+    assert 9911 in package_ids
+    assert len(instance_rows) >= 2
+    assert len(package_ids) >= 2
+    for row in instance_rows:
+        assert not (row.metsights_record_id or "").strip()
 
 
 @pytest.mark.asyncio
