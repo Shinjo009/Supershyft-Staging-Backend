@@ -175,8 +175,10 @@ async def resolve_bio_ai_report_url(
     )
 
     set_bioai_report_url(target, report_url)
-    if registration.s3_key:
+    if registration.s3_refreshed:
         set_bioai_report_s3_key(target, registration.s3_key)
+    else:
+        set_bioai_report_s3_key(target, None)
     if target.assessment_instance_id is None:
         target.assessment_instance_id = assessment_instance_id
     await repo.update_individual_report(db, target)

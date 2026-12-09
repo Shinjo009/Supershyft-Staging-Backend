@@ -584,7 +584,7 @@ async def regenerate_bioai_reports(
             await db.flush()
 
             try:
-                regenerated = await regenerate_permanent_bio_ai_report_url(
+                regenerated_result = await regenerate_permanent_bio_ai_report_url(
                     db,
                     assessment_instance_id=instance_id,
                     report_url=report_url,
@@ -609,11 +609,10 @@ async def regenerate_bioai_reports(
                 )
                 continue
 
-            if regenerated.s3_key:
-                from modules.reports.report_timestamps import set_bioai_report_s3_key
+            from modules.reports.report_timestamps import apply_bioai_regeneration_result
 
-                set_bioai_report_s3_key(ihr, regenerated.s3_key)
-                await db.flush()
+            apply_bioai_regeneration_result(ihr, regenerated_result)
+            await db.flush()
 
             await db.commit()
             regenerated += 1

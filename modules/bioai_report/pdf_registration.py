@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -15,8 +16,21 @@ from core.exceptions import AppError
 from modules.assessments.models import AssessmentInstance
 from modules.audit.cron_sync_logging import tracked_integration_call
 from modules.audit.models import IntegrationSyncLog
-from modules.bioai_report.client import BioAiPdfResult, BioAiReportsClient
+from modules.bioai_report.client import (
+    BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT,
+    BioAiPdfResult,
+    BioAiReportsClient,
+)
+from modules.bioai_report.registration_lock import (
+    RegistrationLockHandle,
+    bioai_registration_lock,
+)
 from modules.bioai_report.report_engine.services.report_service import BioReportService
+from modules.bioai_report.uncertain_cutover import (
+    audit_created_at_is_post_cutover,
+    require_uncertain_audit_cutover_configured,
+    require_uncertain_audit_cutover_for_create,
+)
 from modules.engagements.models import EngagementParticipant
 from modules.reports.repository import ReportsRepository
 
@@ -25,14 +39,160 @@ logger = logging.getLogger(__name__)
 _PROVIDER = "bio_ai_reports"
 _BIO_AI_TYPE_CODES = frozenset({"1", "2"})
 
+# Known pre-transmission config failures from older audit payload shapes.
+_LEGACY_CONFIG_ERROR_MARKERS = (
+    "BIO_AI_REPORTS_BASE_URL is not configured",
+    "BIO_AI_REPORTS_BASE_URL is not set",
+)
+
+
+BIO_AI_REPORTS_RECONCILIATION_REQUIRED = "BIO_AI_REPORTS_RECONCILIATION_REQUIRED"
+
+
+def is_pdf_endpoint_unsupported_error(exc: BaseException) -> bool:
+    """True when the PDF route explicitly signals it is unavailable (404/405/415)."""
+    return (
+        isinstance(exc, AppError)
+        and exc.error_code == BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT
+    )
+
+
+def bioai_register_audit_endpoint_urls() -> tuple[str, ...]:
+    """Audit URLs that count as a successful permanent-report creation."""
+    return (
+        bioreport_register_endpoint(),
+        bioreport_register_pdf_endpoint(),
+    )
+
+
+def _payload_indicates_legacy_config_error(payload: Any, error_message: Any = None) -> bool:
+    """True for known local config failures that never reached Hostinger."""
+    texts: list[str] = []
+    if isinstance(error_message, str) and error_message.strip():
+        texts.append(error_message)
+    if isinstance(payload, dict):
+        for key in ("error_code", "integration_error", "message"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                texts.append(value)
+        if payload.get("error_code") == "CONFIG_ERROR":
+            return True
+    joined = " ".join(texts)
+    return any(marker in joined for marker in _LEGACY_CONFIG_ERROR_MARKERS)
+
+
+def _failed_registration_is_safe_to_retry(
+    payload: Any,
+    *,
+    error_message: Any = None,
+) -> bool:
+    """True when a failed register audit is known not to have created a Hostinger report.
+
+    Absence of ``request_may_have_reached_hostinger`` alone is NOT treated as safe.
+    """
+    if _payload_indicates_legacy_config_error(payload, error_message):
+        return True
+    if not isinstance(payload, dict):
+        return False
+    error_code = payload.get("error_code")
+    if error_code == BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT:
+        return True
+    if error_code == "CONFIG_ERROR":
+        return True
+    details = payload.get("details")
+    if isinstance(details, dict) and details.get("request_may_have_reached_hostinger") is False:
+        return True
+    upstream = details.get("upstream_status") if isinstance(details, dict) else None
+    if upstream in (404, 405, 415):
+        return True
+    return False
+
+
+def trusted_s3_key_for_existing_report(
+    *,
+    report_url: str,
+    stored_s3_key: str | None,
+) -> tuple[str | None, bool]:
+    """Return ``(key, s3_refreshed)`` for an existing permanent URL reuse path.
+
+    ``s3_refreshed`` is True only when the stored key matches the slug-derived
+    expected key. Mismatch/missing/malformed → callers clear via H1.
+    """
+    slug = extract_slug_from_report_url(report_url)
+    if not slug:
+        return None, False
+    expected = bioai_s3_key_for_slug(slug)
+    cleaned = (stored_s3_key or "").strip() or None
+    if cleaned and cleaned == expected:
+        return cleaned, True
+    return None, False
+
+
+def build_first_registered_lookup_statement(
+    *,
+    user_id: int,
+    engagement_id: int,
+):
+    """SQLAlchemy statement used by duplicate-report detection (testable)."""
+    register_endpoints = bioai_register_audit_endpoint_urls()
+    return (
+        select(IntegrationSyncLog.response_payload)
+        .where(IntegrationSyncLog.provider == _PROVIDER)
+        .where(IntegrationSyncLog.user_id == user_id)
+        .where(IntegrationSyncLog.engagement_id == engagement_id)
+        .where(IntegrationSyncLog.status == "success")
+        .where(IntegrationSyncLog.api_endpoint_url.in_(register_endpoints))
+        .order_by(
+            IntegrationSyncLog.created_at.asc(),
+            IntegrationSyncLog.sync_log_id.asc(),
+        )
+        .limit(1)
+    )
+
+
+def build_uncertain_registration_lookup_statement(
+    *,
+    user_id: int,
+    engagement_id: int,
+):
+    """Find pending/failed create attempts that may already exist on Hostinger."""
+    register_endpoints = bioai_register_audit_endpoint_urls()
+    return (
+        select(
+            IntegrationSyncLog.sync_log_id,
+            IntegrationSyncLog.status,
+            IntegrationSyncLog.api_endpoint_url,
+            IntegrationSyncLog.response_payload,
+            IntegrationSyncLog.error_message,
+            IntegrationSyncLog.created_at,
+        )
+        .where(IntegrationSyncLog.provider == _PROVIDER)
+        .where(IntegrationSyncLog.user_id == user_id)
+        .where(IntegrationSyncLog.engagement_id == engagement_id)
+        .where(IntegrationSyncLog.status.in_(("pending", "failed")))
+        .where(IntegrationSyncLog.api_endpoint_url.in_(register_endpoints))
+        .order_by(
+            IntegrationSyncLog.created_at.desc(),
+            IntegrationSyncLog.sync_log_id.desc(),
+        )
+    )
+
 
 @dataclass(frozen=True)
 class BioAiPermanentReportResult:
-    """Legacy permanent URL plus optional private S3 object key."""
+    """Legacy permanent URL plus optional private S3 object key.
+
+    ``s3_refreshed`` is True only when the S3 object is known to match
+    ``report_url`` (fresh upload succeeded, or an existing in-sync key was
+    reused). Callers that persist a successful Hostinger regeneration must
+    clear ``report_s3_key`` when ``s3_refreshed`` is False so delivery does
+    not serve a stale PDF.
+    """
 
     report_url: str
     s3_key: str | None = None
     slug: str | None = None
+    s3_refreshed: bool = False
 
 
 def is_bio_ai_assessment_type(assessment_type_code: str | None) -> bool:
@@ -120,6 +280,51 @@ def _upload_bioai_pdf_bytes(pdf_bytes: bytes, *, slug: str) -> str | None:
         return None
 
 
+async def _upload_bioai_pdf_bytes_in_critical_section(
+    pdf_bytes: bytes,
+    *,
+    slug: str,
+) -> str | None:
+    """Upload in a worker thread without ever outliving the caller's critical section.
+
+    ``asyncio.to_thread`` cannot interrupt its worker: cancelling the awaiting
+    coroutine would otherwise return control (and release the advisory lock)
+    while the S3 PUT to the *stable* key ``bioai/<slug>.pdf`` is still running,
+    letting an older PDF overwrite a newer one uploaded by the next lock holder.
+
+    So the worker is started exactly once and re-awaited through any number of
+    cancellations. This coroutine returns or raises only after the worker has
+    finished; a requested cancellation is then re-raised (the upload result is
+    discarded). The wait is bounded by the S3 client timeouts/retries.
+    """
+    upload = asyncio.ensure_future(
+        asyncio.to_thread(_upload_bioai_pdf_bytes, pdf_bytes, slug=slug)
+    )
+    cancel_requested = False
+    while not upload.done():
+        try:
+            # asyncio.wait never cancels ``upload`` when *we* are cancelled and
+            # never re-raises the worker's exception (unlike shield/await).
+            await asyncio.wait({upload})
+        except asyncio.CancelledError:
+            # Our caller was cancelled; keep waiting for the same worker.
+            cancel_requested = True
+
+    if upload.cancelled():
+        raise asyncio.CancelledError()
+    upload_error = upload.exception()  # also marks the exception as retrieved
+    if cancel_requested:
+        if upload_error is not None:
+            logger.warning(
+                "Bio-AI S3 upload failed after caller cancellation: %s",
+                type(upload_error).__name__,
+            )
+        raise asyncio.CancelledError()
+    if upload_error is not None:
+        raise upload_error
+    return upload.result()
+
+
 def extract_slug_from_report_url(url: str | None) -> str | None:
     """Parse the public slug from a bio-ai-reports permanent URL."""
     cleaned = (url or "").strip()
@@ -151,11 +356,13 @@ def is_metsights_hosted_report_url(url: str | None) -> bool:
 
 
 def _url_from_register_response_payload(payload: Any) -> str | None:
+    """Extract a permanent report URL from JSON or PDF audit response payloads."""
     if not isinstance(payload, dict):
         return None
-    url = payload.get("url")
-    if isinstance(url, str) and is_bio_ai_reports_permanent_url(url):
-        return url.strip()
+    for key in ("url", "report_url"):
+        value = payload.get(key)
+        if isinstance(value, str) and is_bio_ai_reports_permanent_url(value):
+            return value.strip()
     slug = payload.get("slug")
     if isinstance(slug, str) and slug.strip():
         base = (settings.BIO_AI_REPORTS_BASE_URL or "").strip().rstrip("/")
@@ -170,23 +377,168 @@ async def lookup_first_registered_bio_ai_report_url(
     user_id: int,
     engagement_id: int,
 ) -> str | None:
-    """Return the earliest successful bio-ai-reports register URL for this participant."""
-    register_endpoint = bioreport_register_endpoint()
+    """Return the earliest successful bio-ai-reports register URL for this participant.
+
+    Recognises both legacy ``/api/reports`` and PDF ``/api/reports/pdf`` audit rows.
+    Sync logs are written on an isolated session, so a successful PDF create that
+    later loses its surrounding business transaction can still be detected here.
+    """
     result = await db.execute(
-        select(IntegrationSyncLog.response_payload)
-        .where(IntegrationSyncLog.provider == _PROVIDER)
-        .where(IntegrationSyncLog.user_id == user_id)
-        .where(IntegrationSyncLog.engagement_id == engagement_id)
-        .where(IntegrationSyncLog.status == "success")
-        .where(IntegrationSyncLog.api_endpoint_url == register_endpoint)
-        .order_by(
-            IntegrationSyncLog.created_at.asc(),
-            IntegrationSyncLog.sync_log_id.asc(),
+        build_first_registered_lookup_statement(
+            user_id=user_id,
+            engagement_id=engagement_id,
         )
-        .limit(1)
     )
     payload = result.scalar_one_or_none()
     return _url_from_register_response_payload(payload)
+
+
+async def lookup_uncertain_bio_ai_registration_attempt(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    engagement_id: int,
+) -> dict[str, Any] | None:
+    """Return the newest unresolved post-cutover create that may exist remotely.
+
+    Pre-cutover pending/failed rows are ignored for auto-block (legacy) and remain
+    available for a separate read-only reconciliation report. Hostinger has no
+    documented idempotency keys; exactly-once creation cannot be guaranteed.
+    """
+    result = await db.execute(
+        build_uncertain_registration_lookup_statement(
+            user_id=user_id,
+            engagement_id=engagement_id,
+        )
+    )
+    for row in result.all():
+        if not audit_created_at_is_post_cutover(row.created_at):
+            # Legacy: do not auto-block; keep available for operator reporting.
+            continue
+        status = (row.status or "").strip().lower()
+        if status == "pending":
+            return {
+                "sync_log_id": int(row.sync_log_id),
+                "status": status,
+                "api_endpoint_url": row.api_endpoint_url,
+                "response_payload": row.response_payload,
+                "error_message": row.error_message,
+                "created_at": row.created_at,
+            }
+        if status == "failed" and not _failed_registration_is_safe_to_retry(
+            row.response_payload,
+            error_message=row.error_message,
+        ):
+            return {
+                "sync_log_id": int(row.sync_log_id),
+                "status": status,
+                "api_endpoint_url": row.api_endpoint_url,
+                "response_payload": row.response_payload,
+                "error_message": row.error_message,
+                "created_at": row.created_at,
+            }
+    return None
+
+
+async def list_legacy_uncertain_bio_ai_registration_attempts(
+    db: AsyncSession,
+    *,
+    user_id: int | None = None,
+    engagement_id: int | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Read-only listing of pre-cutover pending/failed create audits for operators."""
+    register_endpoints = bioai_register_audit_endpoint_urls()
+    stmt = (
+        select(
+            IntegrationSyncLog.sync_log_id,
+            IntegrationSyncLog.status,
+            IntegrationSyncLog.api_endpoint_url,
+            IntegrationSyncLog.response_payload,
+            IntegrationSyncLog.error_message,
+            IntegrationSyncLog.created_at,
+            IntegrationSyncLog.user_id,
+            IntegrationSyncLog.engagement_id,
+        )
+        .where(IntegrationSyncLog.provider == _PROVIDER)
+        .where(IntegrationSyncLog.status.in_(("pending", "failed")))
+        .where(IntegrationSyncLog.api_endpoint_url.in_(register_endpoints))
+        .order_by(
+            IntegrationSyncLog.created_at.desc(),
+            IntegrationSyncLog.sync_log_id.desc(),
+        )
+        .limit(max(1, min(int(limit), 2000)))
+    )
+    if user_id is not None:
+        stmt = stmt.where(IntegrationSyncLog.user_id == int(user_id))
+    if engagement_id is not None:
+        stmt = stmt.where(IntegrationSyncLog.engagement_id == int(engagement_id))
+
+    result = await db.execute(stmt)
+    rows: list[dict[str, Any]] = []
+    for row in result.all():
+        if audit_created_at_is_post_cutover(row.created_at):
+            continue
+        rows.append(
+            {
+                "sync_log_id": int(row.sync_log_id),
+                "status": row.status,
+                "api_endpoint_url": row.api_endpoint_url,
+                "response_payload": row.response_payload,
+                "error_message": row.error_message,
+                "created_at": row.created_at,
+                "user_id": row.user_id,
+                "engagement_id": row.engagement_id,
+                "legacy": True,
+            }
+        )
+    return rows
+
+
+async def raise_if_uncertain_bio_ai_registration(
+    db: AsyncSession,
+    *,
+    user_id: int | None,
+    engagement_id: int | None,
+    assessment_instance_id: int,
+) -> None:
+    """Block automatic create when a prior register attempt is unresolved."""
+    if user_id is None or engagement_id is None:
+        return
+    uncertain = await lookup_uncertain_bio_ai_registration_attempt(
+        db,
+        user_id=int(user_id),
+        engagement_id=int(engagement_id),
+    )
+    if uncertain is None:
+        return
+
+    preserved_url = _url_from_register_response_payload(uncertain.get("response_payload"))
+    raise AppError(
+        status_code=409,
+        error_code=BIO_AI_REPORTS_RECONCILIATION_REQUIRED,
+        message=(
+            "A previous Bio-AI report registration attempt is unresolved and may "
+            "already exist on Hostinger. Automatic re-registration is blocked. "
+            "An operator must reconcile integration_sync_logs "
+            f"(sync_log_id={uncertain['sync_log_id']}) before retrying."
+        ),
+        details={
+            "sync_log_id": uncertain["sync_log_id"],
+            "audit_status": uncertain["status"],
+            "api_endpoint_url": uncertain.get("api_endpoint_url"),
+            "assessment_instance_id": assessment_instance_id,
+            "user_id": int(user_id),
+            "engagement_id": int(engagement_id),
+            "preserved_report_url": preserved_url,
+            "operator_action": (
+                "Inspect Hostinger for an existing report for this participant. "
+                "If found, persist its permanent URL on individual_health_report "
+                "and leave the audit row as historical. If confirmed absent, mark "
+                "the uncertain audit resolved/safe only after verification, then retry."
+            ),
+        },
+    )
 
 
 async def lookup_existing_bio_ai_report_url(
@@ -504,102 +856,199 @@ async def register_permanent_bio_ai_report_url(
             engagement_id=engagement_id,
             assessment_instance_id=instance_id,
         )
+        trusted_key, s3_refreshed = trusted_s3_key_for_existing_report(
+            report_url=existing_url,
+            stored_s3_key=existing_key,
+        )
         return BioAiPermanentReportResult(
             report_url=existing_url,
-            s3_key=existing_key,
+            s3_key=trusted_key,
             slug=extract_slug_from_report_url(existing_url),
+            s3_refreshed=s3_refreshed,
         )
 
-    bioreport_payload: dict[str, Any] | None = None
+    # Unset cutover: fail closed early. Future-vs-DB-now is checked again at the
+    # Hostinger create gate so a request that reaches the gate after cutover can proceed.
+    require_uncertain_audit_cutover_configured()
 
-    async def _generate_for_integration_log() -> dict[str, Any]:
-        nonlocal bioreport_payload
-        bioreport_payload = await _generate_bioreport_payload(
-            service,
-            assessment_instance_id=instance_id,
-            db=db,
-        )
-        return summarize_bioreport_payload(bioreport_payload)
-
-    await tracked_integration_call(
-        db,
-        provider=_PROVIDER,
-        api_url=bioreport_generate_endpoint(instance_id),
-        engagement_id=engagement_id,
-        user_id=user_id,
-        request_payload={"assessment_instance_id": instance_id},
-        operation=_generate_for_integration_log,
-        reraise=True,
-    )
-    if not isinstance(bioreport_payload, dict):
+    # Create path requires participant identity for cross-worker advisory locking.
+    # Existing-report reuse above may still succeed without both ids.
+    if user_id is None or engagement_id is None:
         raise AppError(
-            status_code=500,
-            error_code="INTERNAL_ERROR",
-            message="BioReport generation returned an invalid payload",
+            status_code=503,
+            error_code="BIO_AI_REGISTRATION_IDENTITY_REQUIRED",
+            message=(
+                "Bio-AI permanent report creation requires user_id and engagement_id "
+                "for registration locking. Existing report lookup remains available."
+            ),
+            details={
+                "assessment_instance_id": instance_id,
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "retryable": True,
+            },
         )
 
-    request_payload = bioreport_pdf_sync_request_payload(bioreport_payload)
-    pdf_holder: dict[str, BioAiPdfResult | None] = {"result": None}
+    # Serialize creates for this participant across the guard → Hostinger POST window.
+    # Advisory lock is held on a dedicated NullPool connection, not ``db``.
+    async with bioai_registration_lock(
+        db,
+        user_id=user_id,
+        engagement_id=engagement_id,
+    ) as lock_handle:
+        # Re-check under the lock so a concurrent winner is visible.
+        existing_url = await lookup_existing_bio_ai_report_url(
+            db,
+            user_id=user_id,
+            engagement_id=engagement_id,
+            assessment_instance_id=instance_id,
+        )
+        if existing_url:
+            existing_key = await lookup_existing_bio_ai_report_s3_key(
+                db,
+                user_id=user_id,
+                engagement_id=engagement_id,
+                assessment_instance_id=instance_id,
+            )
+            trusted_key, s3_refreshed = trusted_s3_key_for_existing_report(
+                report_url=existing_url,
+                stored_s3_key=existing_key,
+            )
+            return BioAiPermanentReportResult(
+                report_url=existing_url,
+                s3_key=trusted_key,
+                slug=extract_slug_from_report_url(existing_url),
+                s3_refreshed=s3_refreshed,
+            )
 
-    async def _register_pdf_for_audit() -> dict[str, Any]:
-        # Capture bytes outside the audit wrapper; return metadata only.
-        pdf = await client.register_report_pdf(bioreport_payload)
-        pdf_holder["result"] = pdf
-        return summarize_bioai_pdf_result(pdf)
+        # Hostinger has no documented idempotency keys. Block automatic creates while a
+        # post-cutover pending/uncertain prior register attempt exists.
+        await raise_if_uncertain_bio_ai_registration(
+            db,
+            user_id=user_id,
+            engagement_id=engagement_id,
+            assessment_instance_id=instance_id,
+        )
 
-    try:
+        bioreport_payload: dict[str, Any] | None = None
+
+        async def _generate_for_integration_log() -> dict[str, Any]:
+            nonlocal bioreport_payload
+            bioreport_payload = await _generate_bioreport_payload(
+                service,
+                assessment_instance_id=instance_id,
+                db=db,
+            )
+            return summarize_bioreport_payload(bioreport_payload)
+
         await tracked_integration_call(
             db,
             provider=_PROVIDER,
-            api_url=bioreport_register_pdf_endpoint(),
+            api_url=bioreport_generate_endpoint(instance_id),
+            engagement_id=engagement_id,
+            user_id=user_id,
+            request_payload={"assessment_instance_id": instance_id},
+            operation=_generate_for_integration_log,
+            reraise=True,
+        )
+        if not isinstance(bioreport_payload, dict):
+            raise AppError(
+                status_code=500,
+                error_code="INTERNAL_ERROR",
+                message="BioReport generation returned an invalid payload",
+            )
+
+        # Create gate: cutover must be active vs PostgreSQL now(); lock must still be held.
+        # Residual race: the DB session can still drop between verify and the HTTP POST —
+        # without Hostinger idempotency that window cannot be closed to exactly-once.
+        await require_uncertain_audit_cutover_for_create(db)
+        await lock_handle.verify_held()
+
+        request_payload = bioreport_pdf_sync_request_payload(bioreport_payload)
+        pdf_holder: dict[str, BioAiPdfResult | None] = {"result": None}
+
+        async def _register_pdf_for_audit() -> dict[str, Any]:
+            await lock_handle.verify_held()
+            pdf = await client.register_report_pdf(bioreport_payload)
+            pdf_holder["result"] = pdf
+            return summarize_bioai_pdf_result(pdf)
+
+        try:
+            await tracked_integration_call(
+                db,
+                provider=_PROVIDER,
+                api_url=bioreport_register_pdf_endpoint(),
+                engagement_id=engagement_id,
+                user_id=user_id,
+                request_payload=request_payload,
+                operation=_register_pdf_for_audit,
+                reraise=True,
+            )
+        except Exception as exc:
+            # Only fall back when the PDF route is explicitly unsupported. Timeouts,
+            # connection errors, 5xx, lock-lost, and invalid PDF bodies must not call
+            # JSON create — the remote host may already have created a report, or the
+            # lock is gone.
+            if not is_pdf_endpoint_unsupported_error(exc):
+                raise
+            logger.warning(
+                "Bio-AI PDF register endpoint unsupported; falling back to JSON URL "
+                "endpoint: %s",
+                type(exc).__name__,
+            )
+            pdf_holder["result"] = None
+
+        pdf_result = pdf_holder["result"]
+        if pdf_result is not None:
+            report_url = _legacy_report_url_for_slug(
+                pdf_result.slug,
+                report_url=pdf_result.report_url,
+            )
+            # Worker thread keeps the event loop responsive. Even if this request
+            # is cancelled, the upload finishes before the lock is released.
+            # Failures → None (legacy URL still valid).
+            s3_key = await _upload_bioai_pdf_bytes_in_critical_section(
+                pdf_result.pdf_bytes,
+                slug=pdf_result.slug,
+            )
+            return BioAiPermanentReportResult(
+                report_url=report_url,
+                s3_key=s3_key,
+                slug=pdf_result.slug,
+                s3_refreshed=bool(s3_key),
+            )
+
+        async def _register_json_for_audit() -> dict[str, Any]:
+            await lock_handle.verify_held()
+            return await client.register_report(bioreport_payload)
+
+        registration_response = await tracked_integration_call(
+            db,
+            provider=_PROVIDER,
+            api_url=bioreport_register_endpoint(),
             engagement_id=engagement_id,
             user_id=user_id,
             request_payload=request_payload,
-            operation=_register_pdf_for_audit,
+            operation=_register_json_for_audit,
             reraise=True,
         )
-    except Exception as exc:
-        logger.warning(
-            "Bio-AI PDF register failed; falling back to JSON URL endpoint: %s",
-            type(exc).__name__,
-        )
-        pdf_holder["result"] = None
-
-    pdf_result = pdf_holder["result"]
-    if pdf_result is not None:
-        report_url = _legacy_report_url_for_slug(
-            pdf_result.slug,
-            report_url=pdf_result.report_url,
-        )
-        s3_key = _upload_bioai_pdf_bytes(pdf_result.pdf_bytes, slug=pdf_result.slug)
+        if not isinstance(registration_response, dict):
+            raise AppError(
+                status_code=502,
+                error_code="BIO_AI_REPORTS_ERROR",
+                message="bio-ai-reports returned an invalid response",
+                details={
+                    "failure_class": "invalid_response",
+                    "request_may_have_reached_hostinger": True,
+                },
+            )
+        report_url = extract_registered_report_url(registration_response)
         return BioAiPermanentReportResult(
             report_url=report_url,
-            s3_key=s3_key,
-            slug=pdf_result.slug,
+            s3_key=None,
+            slug=extract_slug_from_report_url(report_url),
+            s3_refreshed=False,
         )
-
-    registration_response = await tracked_integration_call(
-        db,
-        provider=_PROVIDER,
-        api_url=bioreport_register_endpoint(),
-        engagement_id=engagement_id,
-        user_id=user_id,
-        request_payload=request_payload,
-        operation=lambda: client.register_report(bioreport_payload),
-        reraise=True,
-    )
-    if not isinstance(registration_response, dict):
-        raise AppError(
-            status_code=502,
-            error_code="BIO_AI_REPORTS_ERROR",
-            message="bio-ai-reports returned an invalid response",
-        )
-    report_url = extract_registered_report_url(registration_response)
-    return BioAiPermanentReportResult(
-        report_url=report_url,
-        s3_key=None,
-        slug=extract_slug_from_report_url(report_url),
-    )
 
 
 async def regenerate_permanent_bio_ai_report_url(
@@ -631,6 +1080,43 @@ async def regenerate_permanent_bio_ai_report_url(
     instance_id = int(assessment_instance_id)
     existing_url = report_url.strip()
 
+    # Serialize with creates and other regenerations for this participant so one
+    # run's Hostinger regeneration + stable-key S3 upload cannot interleave with
+    # another's (an older PDF must never overwrite a newer one). Fails closed
+    # (retryable 503) when identity is missing or the lock is unavailable.
+    async with bioai_registration_lock(
+        db,
+        user_id=user_id,
+        engagement_id=engagement_id,
+    ) as lock_handle:
+        return await _regenerate_permanent_bio_ai_report_url_locked(
+            db,
+            lock_handle=lock_handle,
+            slug=slug,
+            service=service,
+            client=client,
+            instance_id=instance_id,
+            existing_url=existing_url,
+            engagement_id=engagement_id,
+            user_id=user_id,
+            assessment_date_source=assessment_date_source,
+        )
+
+
+async def _regenerate_permanent_bio_ai_report_url_locked(
+    db: AsyncSession,
+    *,
+    lock_handle: RegistrationLockHandle,
+    slug: str,
+    service: BioReportService,
+    client: BioAiReportsClient,
+    instance_id: int,
+    existing_url: str,
+    engagement_id: int | None,
+    user_id: int | None,
+    assessment_date_source: Literal["original", "engagement"],
+) -> BioAiPermanentReportResult:
+    """Body of ``regenerate_permanent_bio_ai_report_url``; caller holds the lock."""
     original_assessment_date: str | None = None
     if assessment_date_source == "original":
         original_assessment_date = await lookup_original_bio_ai_assessment_date(
@@ -689,6 +1175,7 @@ async def regenerate_permanent_bio_ai_report_url(
     pdf_holder: dict[str, BioAiPdfResult | None] = {"result": None}
 
     async def _regenerate_pdf_for_audit() -> dict[str, Any]:
+        await lock_handle.verify_held()
         pdf = await client.regenerate_report_pdf(bioreport_payload, slug=slug)
         if pdf.slug != slug:
             raise AppError(
@@ -711,21 +1198,34 @@ async def regenerate_permanent_bio_ai_report_url(
             reraise=True,
         )
     except Exception as exc:
+        if not is_pdf_endpoint_unsupported_error(exc):
+            raise
         logger.warning(
-            "Bio-AI PDF regenerate failed; falling back to JSON URL endpoint: %s",
+            "Bio-AI PDF regenerate endpoint unsupported; falling back to JSON URL "
+            "endpoint: %s",
             type(exc).__name__,
         )
         pdf_holder["result"] = None
 
     pdf_result = pdf_holder["result"]
     if pdf_result is not None:
-        # Upload overwrites the stable key; do not clear an existing key on failure.
-        s3_key = _upload_bioai_pdf_bytes(pdf_result.pdf_bytes, slug=slug)
+        # Stable key overwrite. If upload fails, s3_refreshed=False so callers
+        # clear the previous DB key and fall back to the updated Hostinger URL.
+        # Finishes before the lock is released, even if this run is cancelled.
+        s3_key = await _upload_bioai_pdf_bytes_in_critical_section(
+            pdf_result.pdf_bytes,
+            slug=slug,
+        )
         return BioAiPermanentReportResult(
             report_url=existing_url,
             s3_key=s3_key,
             slug=slug,
+            s3_refreshed=bool(s3_key),
         )
+
+    async def _regenerate_json_for_audit() -> dict[str, Any]:
+        await lock_handle.verify_held()
+        return await client.regenerate_report(bioreport_payload, slug=slug)
 
     registration_response = await tracked_integration_call(
         db,
@@ -734,7 +1234,7 @@ async def regenerate_permanent_bio_ai_report_url(
         engagement_id=engagement_id,
         user_id=user_id,
         request_payload=request_payload,
-        operation=lambda: client.regenerate_report(bioreport_payload, slug=slug),
+        operation=_regenerate_json_for_audit,
         reraise=True,
     )
     if not isinstance(registration_response, dict):
@@ -751,11 +1251,13 @@ async def regenerate_permanent_bio_ai_report_url(
             error_code="BIO_AI_REPORTS_ERROR",
             message="bio-ai-reports regenerate returned a different report url",
         )
-    # JSON fallback succeeded; leave any existing S3 key untouched (s3_key=None).
+    # Hostinger JSON regeneration succeeded without a fresh S3 PDF. Callers must
+    # clear any previous report_s3_key (s3_refreshed=False).
     return BioAiPermanentReportResult(
         report_url=existing_url,
         s3_key=None,
         slug=slug,
+        s3_refreshed=False,
     )
 
 

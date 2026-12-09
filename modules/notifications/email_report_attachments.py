@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
@@ -12,9 +13,22 @@ from modules.reports.report_s3_storage import ReportS3StorageError, download_rep
 
 logger = logging.getLogger(__name__)
 
-# Typical provider hard caps are ~25 MiB for the whole message (e.g. Gmail).
-# Keep attachment payload under that with headroom for headers/body.
-_DEFAULT_TOTAL_ATTACHMENT_MAX_MB = 20
+# Size budget for report attachments.
+#
+# SMTP carries attachments base64-encoded with a CRLF every 76 characters, so
+# each raw byte costs ~1.37 bytes on the wire. A 20 MiB raw budget became
+# ~28.7 MB encoded, over the common 25 MB provider cap. The provider's actual
+# limit is not recorded in this repository, so assume the stricter decimal
+# reading (25,000,000 bytes) and reserve headroom for headers and the text and
+# HTML bodies. Attachments must fit BOTH limits below; an attachment that does
+# not fit is skipped whole (never truncated) and its legacy URL stays in the body.
+_PROVIDER_MESSAGE_LIMIT_BYTES = 25_000_000
+_MESSAGE_HEADROOM_BYTES = 512 * 1024
+_ENCODED_ATTACHMENT_BUDGET_BYTES = _PROVIDER_MESSAGE_LIMIT_BYTES - _MESSAGE_HEADROOM_BYTES
+_TOTAL_ATTACHMENT_RAW_MAX_BYTES = 17 * 1024 * 1024
+# Per-attachment MIME part headers (boundary, Content-Type/-Disposition/-Transfer-Encoding).
+_MIME_PART_OVERHEAD_BYTES = 512
+_BASE64_LINE_LENGTH = 76
 
 MEMBER_ATTACHMENT_SPECS_KEY = "report_pdf_attachment_specs"
 
@@ -48,7 +62,21 @@ def _max_single_attachment_bytes() -> int:
 
 
 def _max_total_attachment_bytes() -> int:
-    return _DEFAULT_TOTAL_ATTACHMENT_MAX_MB * 1024 * 1024
+    """Raw (pre-encoding) budget for all report attachments of one email."""
+    return _TOTAL_ATTACHMENT_RAW_MAX_BYTES
+
+
+def encoded_attachment_size(raw_size: int) -> int:
+    """Upper bound on the bytes one attachment adds to the SMTP message.
+
+    Base64 (4 output bytes per 3 input bytes, rounded up) plus a CRLF after each
+    76-character line, plus the MIME part headers.
+    """
+    if raw_size <= 0:
+        return 0
+    encoded = 4 * ((raw_size + 2) // 3)
+    lines = (encoded + _BASE64_LINE_LENGTH - 1) // _BASE64_LINE_LENGTH
+    return encoded + 2 * lines + _MIME_PART_OVERHEAD_BYTES
 
 
 def build_email_report_attachment_specs(
@@ -110,6 +138,7 @@ def resolve_email_report_attachments(
     attachments: list[EmailPdfAttachment] = []
     suppressed: set[str] = set()
     total_bytes = 0
+    total_encoded = 0
     single_max = _max_single_attachment_bytes()
     total_max = _max_total_attachment_bytes()
     downloaded_keys: set[str] = set()
@@ -150,15 +179,24 @@ def resolve_email_report_attachments(
                 settings.REPORTS_S3_MAX_PDF_MB,
             )
             continue
-        if total_bytes + len(payload) > total_max:
+        encoded_size = encoded_attachment_size(len(payload))
+        if (
+            total_bytes + len(payload) > total_max
+            or total_encoded + encoded_size > _ENCODED_ATTACHMENT_BUDGET_BYTES
+        ):
+            # Skip the whole PDF (never a partial attachment); its legacy URL is
+            # not suppressed, so the email body keeps the link.
             logger.warning(
-                "Email report attachment skipped: would exceed %s MB total attachment budget",
-                _DEFAULT_TOTAL_ATTACHMENT_MAX_MB,
+                "Email report attachment skipped: would exceed the total attachment "
+                "budget (%s bytes raw / %s bytes encoded); legacy URL remains in email body",
+                total_max,
+                _ENCODED_ATTACHMENT_BUDGET_BYTES,
             )
             continue
 
         downloaded_keys.add(key)
         total_bytes += len(payload)
+        total_encoded += encoded_size
         attachments.append(
             EmailPdfAttachment(
                 filename=filename,
@@ -173,6 +211,19 @@ def resolve_email_report_attachments(
         attachments=attachments,
         suppressed_legacy_urls=frozenset(suppressed),
     )
+
+
+async def resolve_email_report_attachments_async(
+    specs: list[dict[str, Any]] | None,
+) -> EmailAttachmentResolveResult:
+    """Async ``resolve_email_report_attachments``: S3 downloads run in a worker thread.
+
+    Same results, limits and legacy-URL fallback as the sync function. Emails
+    without attachment specs skip the thread entirely.
+    """
+    if not specs:
+        return EmailAttachmentResolveResult()
+    return await asyncio.to_thread(resolve_email_report_attachments, specs)
 
 
 def suppress_attached_report_urls(

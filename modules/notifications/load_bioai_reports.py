@@ -474,6 +474,7 @@ async def load_bioai_reports(
     notified = 0
     skipped = 0
     failed = 0
+    reconciliation_required = 0
     details: list[dict[str, Any]] = []
 
     def _report(done: int) -> None:
@@ -629,13 +630,10 @@ async def load_bioai_reports(
                                     instance_id=instance_id,
                                 )
                                 from modules.reports.report_timestamps import (
-                                    set_bioai_report_s3_key,
-                                    set_bioai_report_url,
+                                    apply_bioai_regeneration_result,
                                 )
 
-                                set_bioai_report_url(ihr, regenerated.report_url)
-                                if regenerated.s3_key:
-                                    set_bioai_report_s3_key(ihr, regenerated.s3_key)
+                                apply_bioai_regeneration_result(ihr, regenerated)
                                 await db.flush()
                                 await db.commit()
                                 loaded += 1
@@ -743,6 +741,7 @@ async def load_bioai_reports(
                         await db.flush()
 
                     fetched_s3_key: str | None = None
+                    fetched_s3_refreshed = False
                     if report_url is None:
                         try:
                             registration = await register_permanent_bio_ai_report_url(
@@ -753,6 +752,7 @@ async def load_bioai_reports(
                             )
                             fetched_url = registration.report_url
                             fetched_s3_key = registration.s3_key
+                            fetched_s3_refreshed = bool(registration.s3_refreshed)
                             if (
                                 fetched_url
                                 and is_bio_ai_reports_permanent_url(fetched_url)
@@ -768,9 +768,44 @@ async def load_bioai_reports(
                                     user_id=user_id,
                                 )
                                 fetched_url = regenerated.report_url
-                                if regenerated.s3_key:
-                                    fetched_s3_key = regenerated.s3_key
+                                fetched_s3_refreshed = bool(regenerated.s3_refreshed)
+                                fetched_s3_key = (
+                                    regenerated.s3_key if regenerated.s3_refreshed else None
+                                )
                         except Exception as exc:
+                            from core.exceptions import AppError
+                            from modules.bioai_report.pdf_registration import (
+                                BIO_AI_REPORTS_RECONCILIATION_REQUIRED,
+                            )
+
+                            if (
+                                isinstance(exc, AppError)
+                                and exc.error_code == BIO_AI_REPORTS_RECONCILIATION_REQUIRED
+                            ):
+                                reconciliation_required += 1
+                                sync_log_id = (
+                                    (exc.details or {}).get("sync_log_id")
+                                    if isinstance(exc.details, dict)
+                                    else None
+                                )
+                                logger.warning(
+                                    "ACTION_REQUIRED Bio-AI reconciliation required "
+                                    "instance=%s user_id=%s engagement_id=%s sync_log_id=%s",
+                                    instance_id,
+                                    user_id,
+                                    engagement_id,
+                                    sync_log_id,
+                                )
+                                details.append({
+                                    "user_id": user_id,
+                                    "engagement_id": engagement_id,
+                                    "action": "reconciliation_required",
+                                    "reason": exc.message[:300],
+                                    "error_code": BIO_AI_REPORTS_RECONCILIATION_REQUIRED,
+                                    "sync_log_id": sync_log_id,
+                                })
+                                skipped += 1
+                                continue
                             logger.warning(
                                 "bio-ai-reports registration failed for instance=%s: %s",
                                 instance_id,
@@ -778,6 +813,7 @@ async def load_bioai_reports(
                             )
                             fetched_url = None
                             fetched_s3_key = None
+                            fetched_s3_refreshed = False
 
                     if fetched_reports is None and fetched_url is None:
                         skipped += 1
@@ -806,8 +842,12 @@ async def load_bioai_reports(
 
                         set_bioai_report_url(ihr, fetched_url)
                         report_url = fetched_url
-                        if fetched_s3_key:
+                        # Always write S3 state for a newly persisted permanent URL:
+                        # refreshed key, or clear when Hostinger updated without S3.
+                        if fetched_s3_refreshed:
                             set_bioai_report_s3_key(ihr, fetched_s3_key)
+                        else:
+                            set_bioai_report_s3_key(ihr, None)
                     await db.flush()
                     await db.commit()
 
@@ -879,6 +919,7 @@ async def load_bioai_reports(
         "notified": notified,
         "skipped": skipped,
         "failed": failed,
+        "reconciliation_required": reconciliation_required,
         "dry_run": dry_run,
         "details": details,
     }

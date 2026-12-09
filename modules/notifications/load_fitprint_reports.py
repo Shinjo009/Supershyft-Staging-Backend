@@ -28,6 +28,7 @@ from modules.notifications.load_bioai_reports import (
 )
 from modules.notifications.load_blood_reports import _get_or_create_ihr
 from modules.reports.repository import ReportsRepository
+from modules.reports.report_timestamps import replace_ihr_report_url_without_s3
 
 logger = logging.getLogger(__name__)
 
@@ -227,7 +228,8 @@ async def load_fitprint_reports(
                     ihr.reports = fetched_reports
                     reports = fetched_reports
                 if fetched_url is not None:
-                    ihr.report_url = fetched_url
+                    # A changed URL invalidates any stored S3 key on this row.
+                    replace_ihr_report_url_without_s3(ihr, fetched_url)
                     report_url = fetched_url
                 await db.flush()
                 await db.commit()

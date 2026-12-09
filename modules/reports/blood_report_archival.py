@@ -134,9 +134,10 @@ async def archive_blood_report_pdf_with_s3(
     s3_key = None
 
     try:
-        from modules.reports.report_s3_storage import upload_report_pdf
+        from modules.reports.report_s3_storage import upload_report_pdf_async
 
-        s3_key = upload_report_pdf(payload, f"blood/{filename}.pdf")
+        # Worker thread: a slow S3 call must not block the event loop.
+        s3_key = await upload_report_pdf_async(payload, f"blood/{filename}.pdf")
     except Exception as exc:
         logger.warning(
             "Blood report S3 upload failed for assessment_instance_id=%s; "

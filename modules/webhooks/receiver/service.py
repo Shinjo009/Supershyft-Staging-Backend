@@ -54,6 +54,7 @@ from modules.notifications.schemas import DispatchRequest, SessionDetails
 from modules.notifications.service import NotificationsService
 from modules.reports.models import IndividualHealthReport
 from modules.reports.repository import ReportsRepository
+from modules.reports.report_timestamps import replace_ihr_report_url_without_s3
 from modules.webhooks.receiver.schemas import AuraeWebhookPayload, HealthiansWebhookPayload
 from modules.webhooks.sender.service import WebhookSenderService
 
@@ -897,10 +898,11 @@ class WebhooksReceiverService:
                     engagement_id=engagement_id,
                     assessment_instance_id=assessment_instance_id,
                 )
-                existing.report_url = report_url
+                replace_ihr_report_url_without_s3(existing, report_url)
                 existing = await self._reports_repository.update_individual_report(db, existing)
             else:
-                existing.report_url = report_url
+                # Same row may hold a Bio-AI S3 key; a different URL must clear it.
+                replace_ihr_report_url_without_s3(existing, report_url)
                 existing.assessment_instance_id = assessment_instance_id
                 existing = await self._reports_repository.update_individual_report(db, existing)
 

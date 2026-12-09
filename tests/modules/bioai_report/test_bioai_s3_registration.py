@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from modules.bioai_report.client import BioAiPdfResult
+from core.exceptions import AppError
+from modules.bioai_report.client import (
+    BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT,
+    BioAiPdfResult,
+)
 from modules.bioai_report.pdf_registration import (
     BioAiPermanentReportResult,
     bioai_s3_key_for_slug,
@@ -15,11 +19,18 @@ from modules.bioai_report.pdf_registration import (
     regenerate_permanent_bio_ai_report_url,
     summarize_bioai_pdf_result,
 )
+from modules.reports.report_download_url import resolve_report_url_for_notification_channel
 from modules.reports.report_s3_storage import ReportS3StorageError
-from modules.reports.report_timestamps import (
-    set_bioai_report_s3_key,
-    set_bioai_report_url,
-)
+from modules.reports.report_timestamps import apply_bioai_permanent_report_result
+
+
+def _unsupported_pdf_error(status: int = 404) -> AppError:
+    return AppError(
+        status_code=502,
+        error_code=BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT,
+        message=f"bio-ai-reports PDF endpoint unsupported (HTTP {status})",
+        details={"upstream_status": status},
+    )
 
 
 PDF = b"%PDF-1.7\nbioai mock content"
@@ -58,7 +69,32 @@ async def _fake_generate(*args, **kwargs):
 
 @pytest.fixture
 def registration_harness(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from core.config import settings
+
+    class _FakeLockHandle:
+        async def verify_held(self) -> None:
+            return None
+
+    @asynccontextmanager
+    async def _noop_lock(*_args, **_kwargs):
+        yield _FakeLockHandle()
+
     _patch_base_url(monkeypatch)
+    monkeypatch.setattr(
+        settings,
+        "BIO_AI_REPORTS_UNCERTAIN_AUDIT_CUTOVER_AT",
+        "2026-05-08T12:00:00+00:00",
+    )
+    monkeypatch.setattr(
+        "modules.bioai_report.pdf_registration.bioai_registration_lock",
+        _noop_lock,
+    )
+    monkeypatch.setattr(
+        "modules.bioai_report.pdf_registration.require_uncertain_audit_cutover_for_create",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(
         "modules.bioai_report.pdf_registration._generate_bioreport_payload",
         _fake_generate,
@@ -69,6 +105,10 @@ def registration_harness(monkeypatch):
     )
     monkeypatch.setattr(
         "modules.bioai_report.pdf_registration.lookup_existing_bio_ai_report_s3_key",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "modules.bioai_report.pdf_registration.raise_if_uncertain_bio_ai_registration",
         AsyncMock(return_value=None),
     )
     audit_payloads: list[object] = []
@@ -143,6 +183,7 @@ async def test_register_uploads_pdf_to_stable_s3_key(registration_harness, monke
     assert result.report_url == LEGACY_URL
     assert result.s3_key == S3_KEY
     assert result.slug == SLUG
+    assert result.s3_refreshed is True
     upload.assert_called_once_with(PDF, S3_KEY)
 
     # Audit payloads must never include raw PDF bytes.
@@ -176,9 +217,7 @@ async def test_register_persists_key_on_individual_health_report(
     )
 
     ihr = SimpleNamespace(report_url=None, report_s3_key=None, report_received_at=None)
-    set_bioai_report_url(ihr, result.report_url)
-    if result.s3_key:
-        set_bioai_report_s3_key(ihr, result.s3_key)
+    apply_bioai_permanent_report_result(ihr, result)
 
     assert ihr.report_url == LEGACY_URL
     assert ihr.report_s3_key == S3_KEY
@@ -202,6 +241,11 @@ async def test_regenerate_overwrites_same_stable_key(registration_harness, monke
         upload,
     )
 
+    existing = SimpleNamespace(
+        report_url=LEGACY_URL,
+        report_s3_key=S3_KEY,
+        report_received_at="kept",
+    )
     result = await regenerate_permanent_bio_ai_report_url(
         db=None,
         assessment_instance_id=42,
@@ -211,14 +255,19 @@ async def test_regenerate_overwrites_same_stable_key(registration_harness, monke
         bio_report_service=registration_harness["bio_report_service"],
         bio_ai_reports_client=FakeClient(),
     )
+    apply_bioai_permanent_report_result(existing, result)
 
     assert result.report_url == LEGACY_URL
     assert result.s3_key == S3_KEY
+    assert result.s3_refreshed is True
+    assert existing.report_s3_key == S3_KEY
     upload.assert_called_once_with(PDF + b"\nv2", S3_KEY)
 
 
 @pytest.mark.asyncio
-async def test_regenerate_rejects_slug_mismatch(registration_harness, monkeypatch):
+async def test_regenerate_rejects_slug_mismatch_without_json_fallback(
+    registration_harness, monkeypatch
+):
     class FakeClient:
         async def regenerate_report_pdf(self, payload, *, slug):
             return BioAiPdfResult(
@@ -228,8 +277,7 @@ async def test_regenerate_rejects_slug_mismatch(registration_harness, monkeypatc
             )
 
         async def regenerate_report(self, payload, *, slug):
-            # PDF path raises before fallback assignment; fallback still available.
-            return {"url": LEGACY_URL, "slug": slug}
+            raise AssertionError("JSON fallback must not run for slug mismatch")
 
     upload = MagicMock()
     monkeypatch.setattr(
@@ -237,30 +285,26 @@ async def test_regenerate_rejects_slug_mismatch(registration_harness, monkeypatc
         upload,
     )
 
-    # Client validates expected_slug in real code; here FakeClient returns mismatch
-    # from regenerate_report_pdf which our wrapper also rejects → falls back to JSON.
-    result = await regenerate_permanent_bio_ai_report_url(
-        db=None,
-        assessment_instance_id=42,
-        report_url=LEGACY_URL,
-        engagement_id=7,
-        user_id=9,
-        bio_report_service=registration_harness["bio_report_service"],
-        bio_ai_reports_client=FakeClient(),
-    )
-
-    assert result.report_url == LEGACY_URL
-    assert result.s3_key is None
+    with pytest.raises(AppError, match="different report slug"):
+        await regenerate_permanent_bio_ai_report_url(
+            db=None,
+            assessment_instance_id=42,
+            report_url=LEGACY_URL,
+            engagement_id=7,
+            user_id=9,
+            bio_report_service=registration_harness["bio_report_service"],
+            bio_ai_reports_client=FakeClient(),
+        )
     upload.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_pdf_endpoint_failure_falls_back_to_json_url(
+async def test_pdf_endpoint_unsupported_falls_back_to_json_url(
     registration_harness, monkeypatch
 ):
     class FakeClient:
         async def register_report_pdf(self, payload):
-            raise RuntimeError("PDF endpoint unavailable")
+            raise _unsupported_pdf_error(404)
 
         async def register_report(self, payload):
             return {"url": LEGACY_URL, "slug": SLUG}
@@ -282,6 +326,7 @@ async def test_pdf_endpoint_failure_falls_back_to_json_url(
 
     assert result.report_url == LEGACY_URL
     assert result.s3_key is None
+    assert result.s3_refreshed is False
     upload.assert_not_called()
 
 
@@ -307,12 +352,15 @@ async def test_s3_upload_failure_preserves_legacy_url(registration_harness, monk
 
     assert result.report_url == LEGACY_URL
     assert result.s3_key is None
+    assert result.s3_refreshed is False
 
 
 @pytest.mark.asyncio
-async def test_failed_regeneration_upload_does_not_clear_existing_key(
+async def test_regenerate_pdf_success_but_s3_upload_failure_clears_existing_key(
     registration_harness, monkeypatch
 ):
+    """Hostinger PDF regen succeeded; S3 upload failed → clear stale DB key."""
+
     class FakeClient:
         async def regenerate_report_pdf(self, payload, *, slug):
             return BioAiPdfResult(pdf_bytes=PDF, slug=SLUG, report_url=LEGACY_URL)
@@ -337,15 +385,160 @@ async def test_failed_regeneration_upload_does_not_clear_existing_key(
         bio_report_service=registration_harness["bio_report_service"],
         bio_ai_reports_client=FakeClient(),
     )
-
-    # Caller must only write s3_key when present.
-    set_bioai_report_url(existing, result.report_url)
-    if result.s3_key:
-        set_bioai_report_s3_key(existing, result.s3_key)
+    apply_bioai_permanent_report_result(existing, result)
 
     assert result.s3_key is None
+    assert result.s3_refreshed is False
     assert existing.report_url == LEGACY_URL
+    assert existing.report_s3_key is None
+
+
+@pytest.mark.asyncio
+async def test_regenerate_json_fallback_clears_existing_s3_key(
+    registration_harness, monkeypatch
+):
+    class FakeClient:
+        async def regenerate_report_pdf(self, payload, *, slug):
+            raise _unsupported_pdf_error(405)
+
+        async def regenerate_report(self, payload, *, slug):
+            return {"url": LEGACY_URL, "slug": slug}
+
+    upload = MagicMock()
+    monkeypatch.setattr(
+        "modules.reports.report_s3_storage.upload_report_pdf",
+        upload,
+    )
+
+    existing = SimpleNamespace(
+        report_url=LEGACY_URL,
+        report_s3_key=S3_KEY,
+        report_received_at="kept",
+    )
+    result = await regenerate_permanent_bio_ai_report_url(
+        db=None,
+        assessment_instance_id=42,
+        report_url=LEGACY_URL,
+        engagement_id=7,
+        user_id=9,
+        bio_report_service=registration_harness["bio_report_service"],
+        bio_ai_reports_client=FakeClient(),
+    )
+    apply_bioai_permanent_report_result(existing, result)
+
+    assert result.s3_refreshed is False
+    assert result.s3_key is None
+    assert existing.report_s3_key is None
+    upload.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_complete_regeneration_failure_preserves_existing_key(
+    registration_harness, monkeypatch
+):
+    class FakeClient:
+        async def regenerate_report_pdf(self, payload, *, slug):
+            raise AppError(
+                status_code=502,
+                error_code="BIO_AI_REPORTS_ERROR",
+                message="bio-ai-reports PDF request failed",
+            )
+
+        async def regenerate_report(self, payload, *, slug):
+            raise AssertionError("JSON fallback must not run on PDF transport failure")
+
+    existing = SimpleNamespace(
+        report_url=LEGACY_URL,
+        report_s3_key=S3_KEY,
+        report_received_at="kept",
+    )
+
+    with pytest.raises(AppError, match="PDF request failed"):
+        await regenerate_permanent_bio_ai_report_url(
+            db=None,
+            assessment_instance_id=42,
+            report_url=LEGACY_URL,
+            engagement_id=7,
+            user_id=9,
+            bio_report_service=registration_harness["bio_report_service"],
+            bio_ai_reports_client=FakeClient(),
+        )
+
+    # Callers must not apply the result when regeneration raised.
     assert existing.report_s3_key == S3_KEY
+    assert existing.report_url == LEGACY_URL
+
+
+def test_cleared_s3_key_forces_legacy_url_for_email_and_whatsapp(monkeypatch):
+    mock_presign = MagicMock(return_value="https://example.invalid/presigned")
+    monkeypatch.setattr(
+        "modules.reports.report_download_url.generate_presigned_report_url",
+        mock_presign,
+    )
+    ihr = SimpleNamespace(report_url=LEGACY_URL, report_s3_key=S3_KEY)
+    apply_bioai_permanent_report_result(
+        ihr,
+        BioAiPermanentReportResult(
+            report_url=LEGACY_URL,
+            s3_key=None,
+            slug=SLUG,
+            s3_refreshed=False,
+        ),
+    )
+    assert ihr.report_s3_key is None
+
+    whatsapp = resolve_report_url_for_notification_channel(
+        channel="whatsapp",
+        s3_key=ihr.report_s3_key,
+        legacy_url=ihr.report_url,
+    )
+    email = resolve_report_url_for_notification_channel(
+        channel="email",
+        s3_key=ihr.report_s3_key,
+        legacy_url=ihr.report_url,
+    )
+    assert whatsapp == LEGACY_URL
+    assert email == LEGACY_URL
+    mock_presign.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_regenerate_participant_caller_clears_stale_key_on_json_fallback(
+    registration_harness, monkeypatch
+):
+    """Exercise the same apply helper used by regenerate_participant_bio_ai."""
+
+    class FakeClient:
+        async def regenerate_report_pdf(self, payload, *, slug):
+            raise _unsupported_pdf_error(415)
+
+        async def regenerate_report(self, payload, *, slug):
+            return {"url": LEGACY_URL, "slug": slug}
+
+    monkeypatch.setattr(
+        "modules.reports.report_s3_storage.upload_report_pdf",
+        MagicMock(),
+    )
+    ihr = SimpleNamespace(
+        report_url=LEGACY_URL,
+        report_s3_key=S3_KEY,
+        report_received_at="kept",
+    )
+    result = await regenerate_permanent_bio_ai_report_url(
+        db=None,
+        assessment_instance_id=42,
+        report_url=LEGACY_URL,
+        engagement_id=7,
+        user_id=9,
+        bio_report_service=registration_harness["bio_report_service"],
+        bio_ai_reports_client=FakeClient(),
+    )
+    # Mirrors modules/engagements/regenerate_participant_bio_ai.py
+    apply_bioai_permanent_report_result(ihr, result)
+    returned_key = result.s3_key if result.s3_refreshed else None
+
+    assert ihr.report_s3_key is None
+    assert returned_key is None
 
 
 @pytest.mark.asyncio
@@ -382,6 +575,7 @@ async def test_register_reuses_existing_without_creating_duplicate(
         report_url=LEGACY_URL,
         s3_key=S3_KEY,
         slug=SLUG,
+        s3_refreshed=True,
     )
     assert create_called["count"] == 0
 

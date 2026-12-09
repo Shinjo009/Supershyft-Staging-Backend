@@ -10,6 +10,7 @@ from datetime import date, datetime
 from sqlalchemy import Date, Integer, cast, func, or_, select, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.presigned_redaction import redact_presigned_urls
 from modules.audit.models import DataAuditLog, IntegrationSyncLog
 from modules.audit.payload_search import PayloadSearchCriteria
 
@@ -21,6 +22,12 @@ class AuditRepository:
         db.add(log)
 
     async def create_sync_log(self, db: AsyncSession, log: IntegrationSyncLog) -> IntegrationSyncLog:
+        # Temporary S3 presigned URLs must never be persisted. Redacted copies
+        # replace the attributes; the caller's (outbound) objects are untouched.
+        for attr in ("api_endpoint_url", "request_payload", "response_payload", "error_message"):
+            current = getattr(log, attr, None)
+            if current is not None:
+                setattr(log, attr, redact_presigned_urls(current))
         db.add(log)
         await db.flush()
         return log
@@ -45,11 +52,25 @@ class AuditRepository:
             values["api_endpoint_url"] = api_endpoint_url
         if request_payload is not None:
             values["request_payload"] = request_payload
-        await db.execute(
+        # Temporary S3 presigned URLs must never be persisted (see create_sync_log).
+        values = {key: redact_presigned_urls(value) for key, value in values.items()}
+
+        query = (
             sql_update(IntegrationSyncLog)
             .where(IntegrationSyncLog.sync_log_id == sync_log_id)
             .values(**values)
         )
+        # Never downgrade an independently committed success to failed (e.g. caller
+        # business-transaction commit failed after the external call succeeded).
+        if (status or "").strip().lower() == "failed":
+            query = query.where(
+                or_(
+                    IntegrationSyncLog.status.is_(None),
+                    IntegrationSyncLog.status != "success",
+                )
+            )
+
+        await db.execute(query)
         await db.flush()
 
     def _apply_sync_log_filters(

@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from core.exceptions import AppError
 from modules.bioai_report.pdf_registration import (
     BioAiPermanentReportResult,
     _generate_bioreport_payload,
@@ -192,6 +193,18 @@ async def test_regenerate_permanent_bio_ai_report_url_calls_client(monkeypatch):
     captured: dict[str, object] = {}
 
     class FakeClient:
+        async def regenerate_report_pdf(self, payload, *, slug):
+            # Explicit unsupported PDF route → JSON regenerate is allowed.
+            raise AppError(
+                status_code=502,
+                error_code="BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT",
+                message="bio-ai-reports PDF endpoint unsupported (HTTP 404)",
+                details={
+                    "upstream_status": 404,
+                    "request_may_have_reached_hostinger": False,
+                },
+            )
+
         async def regenerate_report(self, payload, *, slug):
             captured["payload"] = payload
             captured["slug"] = slug
@@ -227,7 +240,8 @@ async def test_regenerate_permanent_bio_ai_report_url_calls_client(monkeypatch):
     )
     assert isinstance(result, BioAiPermanentReportResult)
     assert result.report_url == "https://bio-ai-reports.supershyft.com/r/existing-slug"
-    assert result.s3_key is None  # JSON fallback path (no PDF methods on FakeClient)
+    assert result.s3_key is None  # JSON fallback after unsupported PDF endpoint
+    assert result.s3_refreshed is False
     assert captured["slug"] == "existing-slug"
     assert bioreport_regenerate_endpoint() in captured["api_urls"]
 
@@ -286,11 +300,12 @@ async def test_lookup_first_registered_bio_ai_report_url(test_db_session, monkey
             user_id=99002,
             engagement_id=99002,
             provider="bio_ai_reports",
-            api_endpoint_url="https://bio-ai-reports.supershyft.com/api/reports",
+            api_endpoint_url="https://bio-ai-reports.supershyft.com/api/reports/pdf",
             status="success",
             response_payload={
-                "url": "https://bio-ai-reports.supershyft.com/r/first-slug",
+                "report_url": "https://bio-ai-reports.supershyft.com/r/first-slug",
                 "slug": "first-slug",
+                "pdf_bytes_length": 12,
             },
             created_at=datetime(2026, 8, 29, tzinfo=timezone.utc),
         )
@@ -307,6 +322,21 @@ async def test_lookup_first_registered_bio_ai_report_url(test_db_session, monkey
                 "slug": "later-slug",
             },
             created_at=datetime(2026, 9, 14, tzinfo=timezone.utc),
+        )
+    )
+    # Regenerate audits must not win duplicate detection.
+    test_db_session.add(
+        IntegrationSyncLog(
+            user_id=99002,
+            engagement_id=99002,
+            provider="bio_ai_reports",
+            api_endpoint_url="https://bio-ai-reports.supershyft.com/api/reports/pdf/regenerate",
+            status="success",
+            response_payload={
+                "report_url": "https://bio-ai-reports.supershyft.com/r/regen-slug",
+                "slug": "regen-slug",
+            },
+            created_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
         )
     )
     await test_db_session.commit()
@@ -503,6 +533,17 @@ async def test_regenerate_preserves_original_assessment_date(monkeypatch, test_d
     captured: dict[str, object] = {}
 
     class FakeClient:
+        async def regenerate_report_pdf(self, payload, *, slug):
+            raise AppError(
+                status_code=502,
+                error_code="BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT",
+                message="bio-ai-reports PDF endpoint unsupported (HTTP 404)",
+                details={
+                    "upstream_status": 404,
+                    "request_may_have_reached_hostinger": False,
+                },
+            )
+
         async def regenerate_report(self, payload, *, slug):
             captured["payload"] = payload
             captured["slug"] = slug
@@ -561,6 +602,17 @@ async def test_regenerate_engagement_date_source_uses_camp_collection_date(monke
     captured: dict[str, object] = {}
 
     class FakeClient:
+        async def regenerate_report_pdf(self, payload, *, slug):
+            raise AppError(
+                status_code=502,
+                error_code="BIO_AI_REPORTS_UNSUPPORTED_ENDPOINT",
+                message="bio-ai-reports PDF endpoint unsupported (HTTP 404)",
+                details={
+                    "upstream_status": 404,
+                    "request_may_have_reached_hostinger": False,
+                },
+            )
+
         async def regenerate_report(self, payload, *, slug):
             captured["payload"] = payload
             return {"slug": slug, "url": "https://bio-ai-reports.supershyft.com/r/camp-slug"}

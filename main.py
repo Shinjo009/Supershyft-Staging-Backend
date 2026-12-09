@@ -195,6 +195,14 @@ if _payment_test_dir.is_dir():
     )
 
 
+@app.on_event("shutdown")
+async def _dispose_bioai_registration_lock_engine() -> None:
+    """Release the dedicated NullPool Bio-AI advisory-lock engine."""
+    from modules.bioai_report.registration_lock import dispose_lock_engine
+
+    await dispose_lock_engine()
+
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""

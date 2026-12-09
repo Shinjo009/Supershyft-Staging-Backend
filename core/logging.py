@@ -12,6 +12,7 @@ from typing import Callable, Awaitable
 from fastapi import Request, Response
 
 from core.config import settings
+from core.presigned_redaction import PresignedUrlRedactionFilter
 
 
 _request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -52,6 +53,9 @@ def configure_logging() -> None:
 
     # Create a custom filter instance
     request_id_filter = RequestIdFilter()
+    # Temporary S3 presigned report URLs must never reach application logs
+    # (e.g. httpx logs the WhatAPI fallback GET URL, which embeds pdflink).
+    presigned_filter = PresignedUrlRedactionFilter()
     
     logging.basicConfig(
         level=settings.LOG_LEVEL,
@@ -66,6 +70,7 @@ def configure_logging() -> None:
     # the original logger's filter runs.
     for handler in root_logger.handlers:
         handler.addFilter(request_id_filter)
+        handler.addFilter(presigned_filter)
 
 
 def _generate_request_id() -> str:

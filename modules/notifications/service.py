@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import settings
 from core.exceptions import AppError
+from core.presigned_redaction import redact_presigned_urls_in_text
 from modules.audit.cron_sync_logging import (
     finalize_integration_sync_log_isolated,
     persist_integration_sync_log_isolated,
@@ -487,7 +488,25 @@ class NotificationsService:
                                 db,
                                 assessment_instance_id=instance.assessment_instance_id,
                             )
-                        except AppError:
+                        except AppError as exc:
+                            from modules.bioai_report.pdf_registration import (
+                                BIO_AI_REPORTS_RECONCILIATION_REQUIRED,
+                            )
+
+                            if exc.error_code == BIO_AI_REPORTS_RECONCILIATION_REQUIRED:
+                                logger.warning(
+                                    "Bio-AI reconciliation required during notification "
+                                    "dispatch user_id=%s engagement_id=%s sync_log_id=%s",
+                                    user.user_id,
+                                    instance.engagement_id,
+                                    (exc.details or {}).get("sync_log_id"),
+                                )
+                                raise AppError(
+                                    status_code=409,
+                                    error_code=BIO_AI_REPORTS_RECONCILIATION_REQUIRED,
+                                    message=exc.message,
+                                    details=exc.details if isinstance(exc.details, dict) else None,
+                                ) from exc
                             bio_url = None
                     if not bio_url or not str(bio_url).strip():
                         raise AppError(
@@ -747,7 +766,9 @@ class NotificationsService:
                 notification_id=job.notification_id,
                 values={
                     "status": "failed",
-                    "message": f"Deferred dispatch failed: {exc}"[:500],
+                    "message": redact_presigned_urls_in_text(
+                        f"Deferred dispatch failed: {exc}"
+                    )[:500],
                 },
             )
 

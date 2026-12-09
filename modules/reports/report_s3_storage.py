@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from functools import lru_cache
+import threading
 
 from core.config import settings
 
@@ -12,6 +13,17 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_PREFIXES = ("blood/", "bioai/")
 _PDF_SIGNATURE = b"%PDF"
+
+# Bounded S3 network behaviour (botocore defaults are 60s connect / 60s read with
+# legacy retries). Same region as the EC2 workers, so a healthy connect is
+# milliseconds; 15s per socket read covers a slow 25 MB PDF chunk.
+S3_CONNECT_TIMEOUT_SECONDS = 5
+S3_READ_TIMEOUT_SECONDS = 15
+# Standard retry mode; total attempts *including* the initial request.
+S3_TOTAL_MAX_ATTEMPTS = 3
+
+_s3_client = None
+_s3_client_lock = threading.Lock()
 
 
 class ReportS3StorageError(RuntimeError):
@@ -46,21 +58,46 @@ def _get_bucket() -> str:
     return bucket
 
 
-@lru_cache(maxsize=1)
+def _s3_client_config():
+    """botocore Config with explicit timeouts and bounded standard retries."""
+    from botocore.config import Config
+
+    return Config(
+        connect_timeout=S3_CONNECT_TIMEOUT_SECONDS,
+        read_timeout=S3_READ_TIMEOUT_SECONDS,
+        retries={"mode": "standard", "total_max_attempts": S3_TOTAL_MAX_ATTEMPTS},
+    )
+
+
 def _get_s3_client():
-    """Create one boto3 client using the standard AWS credential chain.
+    """Return one shared boto3 client using the standard AWS credential chain.
 
     On EC2 this obtains temporary credentials from the attached IAM role.
     No static access keys are read or stored by this module.
-    """
-    try:
-        import boto3
-    except ImportError as exc:
-        raise ReportS3StorageError(
-            "boto3 is not installed in the application environment"
-        ) from exc
 
-    return boto3.client("s3", region_name=settings.REPORTS_S3_REGION)
+    Callers now run S3 operations in worker threads, so creation is guarded by
+    a lock and uses its own ``boto3.session.Session`` (the default session is
+    not thread-safe). The finished client is thread-safe and reused.
+    """
+    global _s3_client
+    client = _s3_client
+    if client is not None:
+        return client
+    with _s3_client_lock:
+        if _s3_client is None:
+            try:
+                import boto3
+            except ImportError as exc:
+                raise ReportS3StorageError(
+                    "boto3 is not installed in the application environment"
+                ) from exc
+
+            _s3_client = boto3.session.Session().client(
+                "s3",
+                region_name=settings.REPORTS_S3_REGION,
+                config=_s3_client_config(),
+            )
+        return _s3_client
 
 
 def upload_report_pdf(payload: bytes, s3_key: str) -> str:
@@ -122,6 +159,21 @@ def download_report_pdf(s3_key: str) -> bytes:
         raise ReportS3StorageError("Downloaded S3 object is not a PDF")
 
     return payload
+
+
+async def upload_report_pdf_async(payload: bytes, s3_key: str) -> str:
+    """``upload_report_pdf`` in a worker thread so the event loop keeps running.
+
+    Same validation, return value and exceptions as the sync function. If the
+    awaiting task is cancelled the thread still finishes its bounded S3 call
+    (threads cannot be interrupted); its result is simply discarded.
+    """
+    return await asyncio.to_thread(upload_report_pdf, payload, s3_key)
+
+
+async def download_report_pdf_async(s3_key: str) -> bytes:
+    """``download_report_pdf`` in a worker thread (see ``upload_report_pdf_async``)."""
+    return await asyncio.to_thread(download_report_pdf, s3_key)
 
 
 def generate_presigned_report_url(

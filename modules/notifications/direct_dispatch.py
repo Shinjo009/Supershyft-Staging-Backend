@@ -14,7 +14,7 @@ from modules.audit.cron_sync_logging import (
 from modules.notifications.context_builder import build_member_context, normalize_whatsapp_phone
 from modules.notifications.email_report_attachments import (
     MEMBER_ATTACHMENT_SPECS_KEY,
-    resolve_email_report_attachments,
+    resolve_email_report_attachments_async,
     suppress_attached_report_urls,
 )
 from modules.notifications.email_sender import send_email
@@ -35,6 +35,7 @@ from modules.notifications.whatapi_sync_logging import (
 )
 from modules.notifications.whatsapp_template_builder import build_whatsapp_send_payload
 from core.exceptions import AppError
+from core.presigned_redaction import redact_presigned_urls_in_text
 from modules.notifications.whatapi_client import (
     WhatApiClient,
     get_whatapi_client,
@@ -54,6 +55,11 @@ def _whatsapp_fallback_allowed(svc: NotificationService) -> bool:
     if svc.require_otp:
         return False
     return (svc.service_key or "").strip() not in _OTP_WHATSAPP_SERVICE_KEYS
+
+
+def _safe_status_message(message: str) -> str:
+    """Notification status messages are persisted: strip presigned report URLs."""
+    return redact_presigned_urls_in_text(message)
 
 
 def _integration_failure_from_exc(exc: Exception) -> tuple[str, dict[str, Any] | None]:
@@ -123,7 +129,8 @@ class DirectNotificationDispatch:
             # Download report PDFs before rendering so only successful attachments
             # suppress their legacy URLs in the email body.
             attachment_specs = member.get(MEMBER_ATTACHMENT_SPECS_KEY)
-            attachment_result = resolve_email_report_attachments(
+            # S3 downloads run in a worker thread so the event loop is not blocked.
+            attachment_result = await resolve_email_report_attachments_async(
                 attachment_specs if isinstance(attachment_specs, list) else None
             )
             attachments = attachment_result.attachments
@@ -183,7 +190,7 @@ class DirectNotificationDispatch:
                     response_payload=result,
                 )
             except Exception as exc:
-                logger.error("SMTP send failed: %s", exc)
+                logger.error("SMTP send failed: %s", redact_presigned_urls_in_text(str(exc)))
                 failures.append(str(exc))
                 await finalize_integration_sync_log_isolated(
                     sync_log_id=sync_log_id,
@@ -194,7 +201,7 @@ class DirectNotificationDispatch:
         if failures:
             return DeliverResult(
                 status="failed",
-                message=f"SMTP delivery failed: {failures[0]}",
+                message=_safe_status_message(f"SMTP delivery failed: {failures[0]}"),
             )
         now = datetime.now(timezone.utc)
         return DeliverResult(
@@ -331,14 +338,14 @@ class DirectNotificationDispatch:
                     logger.warning(
                         "WhatAPI send skipped (config/template): event service=%s %s",
                         svc.service_key,
-                        err_msg,
+                        redact_presigned_urls_in_text(err_msg),
                     )
                     continue
                 if not _whatsapp_fallback_allowed(svc):
                     logger.warning(
                         "WhatAPI POST failed for OTP service %s (no GET fallback): %s",
                         svc.service_key,
-                        exc,
+                        redact_presigned_urls_in_text(str(exc)),
                     )
                     failures.append(err_msg)
                     if sync_log_id is not None:
@@ -349,7 +356,10 @@ class DirectNotificationDispatch:
                             response_payload=err_payload,
                         )
                     continue
-                logger.warning("WhatAPI POST failed, trying GET fallback: %s", exc)
+                logger.warning(
+                    "WhatAPI POST failed, trying GET fallback: %s",
+                    redact_presigned_urls_in_text(str(exc)),
+                )
                 failed_url = (
                     str(err_payload.get("url") or "")
                     if isinstance(err_payload, dict)
@@ -435,7 +445,7 @@ class DirectNotificationDispatch:
         if failures:
             return DeliverResult(
                 status="failed",
-                message=f"WhatsApp delivery failed: {failures[0]}",
+                message=_safe_status_message(f"WhatsApp delivery failed: {failures[0]}"),
                 queue_id=last_queue_id,
             )
 
@@ -452,7 +462,7 @@ class DirectNotificationDispatch:
             fallback_msg = f"POST failed: {last_post_failure}. {fallback_msg}"
         return DeliverResult(
             status="sent",
-            message=fallback_msg,
+            message=_safe_status_message(fallback_msg),
             queue_id=None,
             completed_at=now,
         )

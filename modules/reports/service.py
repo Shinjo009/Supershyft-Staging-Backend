@@ -995,8 +995,10 @@ class ReportsService:
                 assessment_instance_id=int(assessment_instance.assessment_instance_id),
             )
         set_bioai_report_url(existing_report, report_url)
-        if registration.s3_key:
+        if registration.s3_refreshed:
             set_bioai_report_s3_key(existing_report, registration.s3_key)
+        else:
+            set_bioai_report_s3_key(existing_report, None)
         await self._repository.update_individual_report(db, existing_report)
 
         await self._require_audit_service().log_event(

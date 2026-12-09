@@ -16,6 +16,23 @@ _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 load_dotenv(os.path.join(_PROJECT_ROOT, ".env"))
 _IS_PRODUCTION = os.getenv("APP_ENVIRONMENT", "development").lower() == "production"
 
+# Bio-AI registration advisory-lock acquisition wait (ms). Not a hold-time limit.
+BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS_DEFAULT = 120_000
+BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS_MIN = 1_000
+BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS_MAX = 300_000
+
+
+def effective_registration_lock_timeout_ms(raw) -> int:
+    """Single clamp shared by API (at use) and CLI (``Settings.validate``).
+
+    Missing/0 → default; otherwise clamped to [MIN, MAX].
+    """
+    value = int(raw or BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS_DEFAULT)
+    return max(
+        BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS_MIN,
+        min(value, BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS_MAX),
+    )
+
 
 class Settings:
     """
@@ -138,6 +155,25 @@ class Settings:
         "https://bio-ai-reports.supershyft.com",
     )
     BIO_AI_REPORTS_TIMEOUT_SECONDS: int = int(os.getenv("BIO_AI_REPORTS_TIMEOUT_SECONDS", "60"))
+    # Uncertain-create auto-block cutover (timezone-aware ISO-8601 UTC).
+    # REQUIRED before Bio-AI permanent report *creation* is allowed.
+    # Empty → creates fail closed (BIO_AI_REPORTS_CUTOVER_REQUIRED); existing URL
+    # reuse still works. Future cutover vs PostgreSQL now() also blocks creates
+    # (BIO_AI_REPORTS_CUTOVER_NOT_ACTIVE). Rows created_at < cutover are legacy;
+    # rows at/after cutover keep conservative uncertain protection.
+    # Choose a real UTC instant verified against SELECT now() at deploy time —
+    # do not paste obsolete example timestamps into production env.
+    BIO_AI_REPORTS_UNCERTAIN_AUDIT_CUTOVER_AT: str = os.getenv(
+        "BIO_AI_REPORTS_UNCERTAIN_AUDIT_CUTOVER_AT",
+        "",
+    ).strip()
+    # Bounded wait to *acquire* the Bio-AI registration advisory lock (ms).
+    # One overall deadline shared by the in-process wait and PostgreSQL lock wait.
+    # Does NOT limit how long a holder may keep the lock during Hostinger/S3 work.
+    # Default 120s; clamped to [1000, 300000] at use sites.
+    BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS: int = int(
+        os.getenv("BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS", "120000")
+    )
 
     # Blood diagnostic PDF archival (permanent links on supershyft.com)
     BLOOD_REPORTS_ROOT: str = os.getenv(
@@ -280,6 +316,38 @@ class Settings:
         if cls.is_production() and cls.DEBUG:
             raise ValueError(
                 "DEBUG must not be True when APP_ENVIRONMENT is 'production'"
+            )
+
+        cutover_raw = (cls.BIO_AI_REPORTS_UNCERTAIN_AUDIT_CUTOVER_AT or "").strip()
+        if cutover_raw:
+            from datetime import datetime
+
+            try:
+                normalized = cutover_raw.replace("Z", "+00:00")
+                parsed = datetime.fromisoformat(normalized)
+            except ValueError as exc:
+                raise ValueError(
+                    "BIO_AI_REPORTS_UNCERTAIN_AUDIT_CUTOVER_AT must be a "
+                    "timezone-aware ISO-8601 datetime (Z or explicit offset)"
+                ) from exc
+            if parsed.tzinfo is None:
+                raise ValueError(
+                    "BIO_AI_REPORTS_UNCERTAIN_AUDIT_CUTOVER_AT must include a timezone "
+                    "(use Z or an explicit offset)"
+                )
+
+        # API workers never call validate() and clamp at use; CLI jobs do call it.
+        # Apply the same clamp here (warn, don't raise) so both behave identically.
+        configured_lock_timeout_ms = cls.BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS
+        effective_lock_timeout_ms = effective_registration_lock_timeout_ms(
+            configured_lock_timeout_ms
+        )
+        if int(configured_lock_timeout_ms or 0) != effective_lock_timeout_ms:
+            logger.warning(
+                "BIO_AI_REGISTRATION_LOCK_TIMEOUT_MS=%r is outside 1000-300000 ms "
+                "(or unset); using %d ms (acquisition wait only)",
+                configured_lock_timeout_ms,
+                effective_lock_timeout_ms,
             )
     
     @classmethod

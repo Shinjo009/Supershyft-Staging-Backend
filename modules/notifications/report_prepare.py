@@ -97,7 +97,20 @@ async def prepare_user_report_urls(
                     )
                     item["bio_ai"] = {"status": "ok"}
                 except AppError as exc:
-                    item["bio_ai"] = {"status": "failed", "message": exc.message}
+                    from modules.bioai_report.pdf_registration import (
+                        BIO_AI_REPORTS_RECONCILIATION_REQUIRED,
+                    )
+
+                    entry = {
+                        "status": "failed",
+                        "message": exc.message,
+                        "error_code": exc.error_code,
+                    }
+                    if exc.error_code == BIO_AI_REPORTS_RECONCILIATION_REQUIRED:
+                        entry["status"] = "reconciliation_required"
+                        if isinstance(exc.details, dict):
+                            entry["sync_log_id"] = exc.details.get("sync_log_id")
+                    item["bio_ai"] = entry
                 except Exception as exc:
                     item["bio_ai"] = {"status": "failed", "message": str(exc)}
 

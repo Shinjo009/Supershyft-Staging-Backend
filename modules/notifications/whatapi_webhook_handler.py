@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.presigned_redaction import redact_presigned_urls_in_text
+
 from modules.notifications.context_builder import normalize_whatsapp_phone
 from modules.notifications.repository import NotificationsRepository
 
@@ -424,9 +426,12 @@ class WhatApiWebhookHandler:
             msg = _delivery_message(event.status, event.detail, source=event.source)
             if msg and db_status in ("sent", "failed", "pending"):
                 if db_status != "pending" or event.source == "meta":
-                    values["message"] = msg
+                    # Provider failure details may echo the media link (presigned URL).
+                    values["message"] = redact_presigned_urls_in_text(msg)
             elif event.detail and db_status == "failed":
-                values["message"] = f"WhatsApp delivery failed: {event.detail}"
+                values["message"] = redact_presigned_urls_in_text(
+                    f"WhatsApp delivery failed: {event.detail}"
+                )
 
             if set_completed and db_status in ("sent", "failed"):
                 values["completed_at"] = now

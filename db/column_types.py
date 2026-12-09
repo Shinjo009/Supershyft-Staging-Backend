@@ -33,6 +33,8 @@ STATUS_INTEGRATION_SYNC: dict[str, int] = {
     "success": 2,
     "failed": 3,
     "skipped": 4,
+    # Operator-confirmed Hostinger create reconciliation (no DB enum migration; smallint map).
+    "reconciled": 5,
 }
 
 STATUS_NOTIFICATION: dict[str, int] = {
