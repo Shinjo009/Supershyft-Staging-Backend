@@ -97,6 +97,34 @@ def fulfillment_in_flight(participant: EngagementParticipant) -> bool:
     return fulfillment_blocks_reschedule(participant)
 
 
+async def mark_fulfillment_succeeded_if_booked(
+    db: AsyncSession,
+    *,
+    participant: EngagementParticipant,
+    booking_id: str | None = None,
+) -> bool:
+    """When a vendor booking id is present, ensure fulfillment is succeeded (idempotent)."""
+    from modules.engagements.blood_bookings_access import current_booking_id
+
+    bid = (booking_id or "").strip()
+    if not bid:
+        bid = (await current_booking_id(db, participant)) or ""
+    if not bid:
+        return False
+
+    raw = getattr(participant, "booking_fulfillment_status", None)
+    val = (raw or "").strip().lower() if raw is not None else ""
+    if val == BOOKING_FULFILLMENT_SUCCEEDED:
+        return False
+
+    await set_fulfillment_outcome(
+        db,
+        participant=participant,
+        status=BOOKING_FULFILLMENT_SUCCEEDED,
+    )
+    return True
+
+
 async def clear_fulfillment_state(
     db: AsyncSession,
     *,

@@ -2581,6 +2581,13 @@ async def create_healthians_booking_after_payment(
         coll_row.barcode = str(booking_id)
         db.add(coll_row)
         await db.flush()
+        from modules.bookings.booking_fulfillment import mark_fulfillment_succeeded_if_booked
+
+        await mark_fulfillment_succeeded_if_booked(
+            db,
+            participant=participant,
+            booking_id=str(booking_id),
+        )
         sched_after = read_schedule_from_row(coll_row)
         base_type_id = await _resolve_engagement_type_id(db, engagement_type_code) if engagement_type_code else None
         if engagement.engagement_type is None or not payment_already_finalized:
@@ -2668,13 +2675,14 @@ async def cancel_healthians_participant_booking(
 
     booking_id = (await current_booking_id(db, participant)) or ""
     cancel_api_url = f"{settings.HEALTHIANS_BASE_URL}/toast4health/cancelBooking"
+    fulfillment_status = getattr(participant, "booking_fulfillment_status", None)
 
     # Stuck pending/in_progress with no vendor booking (failed auto-book) — clear locally.
     if fulfillment_blocks_reschedule(participant) and not booking_id:
         clear_payload = {
             "action": "abandon_stuck_fulfillment",
             "remarks": remarks,
-            "booking_fulfillment_status": getattr(participant, "booking_fulfillment_status", None),
+            "booking_fulfillment_status": fulfillment_status,
             "booking_fulfillment_error": getattr(participant, "booking_fulfillment_error", None),
         }
         await clear_fulfillment_state(
@@ -2705,14 +2713,27 @@ async def cancel_healthians_participant_booking(
             "booking_id": None,
         }
 
-    if fulfillment_blocks_reschedule(participant):
-        raise AppError(
-            status_code=409,
-            error_code="BOOKING_FULFILLMENT_IN_PROGRESS",
-            message="Booking is being confirmed, try again shortly",
-        )
-
+    # Vendor booking exists: always proceed to Healthians cancelBooking even if local
+    # fulfillment is still pending/in_progress (stuck after create wrote booking_id).
     if not booking_id:
+        await log_healthians_call(
+            db,
+            engagement_id=engagement.engagement_id,
+            user_id=participant.user_id,
+            provider="healthians",
+            api_url=cancel_api_url,
+            request_payload={
+                "action": "cancel_skipped_no_booking",
+                "remarks": remarks,
+                "booking_fulfillment_status": fulfillment_status,
+            },
+            response_payload={
+                "status": False,
+                "message": "No Healthians booking exists for this participant",
+            },
+            status="failed",
+            error_message="No Healthians booking exists for this participant",
+        )
         raise AppError(
             status_code=422,
             error_code="NO_BOOKING",
