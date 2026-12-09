@@ -50,7 +50,12 @@ async def test_public_serviceability_healthians_no_engagement_rows(async_client,
     ), patch(
         "modules.diagnostics.public_service.enrich_location_fields",
         new_callable=AsyncMock,
-        return_value={"latitude": 28.6, "longitude": 77.2, "city": "Delhi"},
+        return_value={
+            "latitude": 28.6,
+            "longitude": 77.2,
+            "city": "Delhi",
+            "geocoded_pincode": "110001",
+        },
     ):
         response = await async_client.post(
             "/diagnostics/public/serviceability",
@@ -97,7 +102,11 @@ async def test_public_serviceability_all_providers(async_client):
     ), patch(
         "modules.diagnostics.public_service.enrich_location_fields",
         new_callable=AsyncMock,
-        return_value={"latitude": 28.6, "longitude": 77.2},
+        return_value={
+            "latitude": 28.6,
+            "longitude": 77.2,
+            "geocoded_pincode": "110001",
+        },
     ):
         response = await async_client.post(
             "/diagnostics/public/serviceability",
@@ -113,6 +122,113 @@ async def test_public_serviceability_all_providers(async_client):
     providers = response.json()["data"]["providers"]
     assert len(providers) == 3
     assert {p["provider"] for p in providers} == {"healthians", "orange_health", "redcliffe"}
+
+
+@pytest.mark.asyncio
+async def test_public_serviceability_rejects_geocoded_pincode_mismatch(async_client):
+    mock_check = AsyncMock(
+        return_value={"status": True, "message": "ok", "data": {"zone_id": "Z1"}},
+    )
+    with patch(
+        "modules.diagnostics.public_service._get_healthians_token",
+        new_callable=AsyncMock,
+        return_value="token",
+    ), patch(
+        "modules.diagnostics.public_service.healthians_client.check_serviceability_by_location_v2",
+        mock_check,
+    ), patch(
+        "modules.diagnostics.public_service.enrich_location_fields",
+        new_callable=AsyncMock,
+        return_value={
+            "latitude": 18.95,
+            "longitude": 72.83,
+            "geocoded_pincode": "400001",
+        },
+    ):
+        response = await async_client.post(
+            "/diagnostics/public/serviceability",
+            json={
+                "provider": "healthians",
+                "address_line": "fwef, fwefw",
+                "city": "Mumbai",
+                "pincode": "110001",
+            },
+        )
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body.get("error_code") == "LOCATION_NOT_RESOLVED"
+    mock_check.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_public_serviceability_rejects_missing_geocoded_pincode(async_client):
+    mock_check = AsyncMock(
+        return_value={"status": True, "message": "ok", "data": {"zone_id": "Z1"}},
+    )
+    with patch(
+        "modules.diagnostics.public_service._get_healthians_token",
+        new_callable=AsyncMock,
+        return_value="token",
+    ), patch(
+        "modules.diagnostics.public_service.healthians_client.check_serviceability_by_location_v2",
+        mock_check,
+    ), patch(
+        "modules.diagnostics.public_service.enrich_location_fields",
+        new_callable=AsyncMock,
+        return_value={
+            "latitude": 18.95,
+            "longitude": 72.83,
+            "geocoded_pincode": None,
+        },
+    ):
+        response = await async_client.post(
+            "/diagnostics/public/serviceability",
+            json={
+                "provider": "healthians",
+                "address_line": "Test address",
+                "city": "Mumbai",
+                "pincode": "400001",
+            },
+        )
+
+    assert response.status_code == 422
+    assert response.json().get("error_code") == "LOCATION_NOT_RESOLVED"
+    mock_check.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_public_serviceability_skips_pincode_gate_when_client_coords(async_client):
+    mock_enrich = AsyncMock()
+    mock_check = AsyncMock(
+        return_value={"status": True, "message": "ok", "data": {"zone_id": "Z1"}},
+    )
+    with patch(
+        "modules.diagnostics.public_service._get_healthians_token",
+        new_callable=AsyncMock,
+        return_value="token",
+    ), patch(
+        "modules.diagnostics.public_service.healthians_client.check_serviceability_by_location_v2",
+        mock_check,
+    ), patch(
+        "modules.diagnostics.public_service.enrich_location_fields",
+        mock_enrich,
+    ):
+        response = await async_client.post(
+            "/diagnostics/public/serviceability",
+            json={
+                "provider": "healthians",
+                "address_line": "Test address",
+                "city": "Mumbai",
+                "pincode": "110001",
+                "latitude": 18.95,
+                "longitude": 72.83,
+            },
+        )
+
+    assert response.status_code == 200
+    mock_enrich.assert_not_awaited()
+    mock_check.assert_awaited_once()
 
 
 @pytest.mark.asyncio

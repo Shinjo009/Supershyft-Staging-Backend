@@ -237,6 +237,7 @@ async def test_enrich_location_fields_fills_missing_from_geocode(monkeypatch):
     assert result["sub_locality"] == "Saki Naka"
     assert result["landmark"] == "Marol Naka"
     assert result["pincode"] == "400072"
+    assert result["geocoded_pincode"] == "400072"
     assert result["latitude"] == pytest.approx(19.1)
 
 
