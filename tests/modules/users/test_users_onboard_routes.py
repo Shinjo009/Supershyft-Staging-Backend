@@ -316,6 +316,8 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     assert data["is_participant"] is True
     assert data["engagement_id"] is not None
     assert data["engagement_participant_id"] is not None
+    assert data["assessment_instance_id"] is not None
+    assert data.get("metsights_record_id") in (None, "")
 
     engagement_id = data["engagement_id"]
 
@@ -339,7 +341,8 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     slot_row = (
         await test_db_session.execute(
             text(
-                "SELECT engagement_id, user_id, engagement_date, slot_start_time, participant_department, participant_blood_group "
+                "SELECT engagement_id, user_id, engagement_date, slot_start_time, participant_department, "
+                "participant_blood_group, paid "
                 "FROM engagement_participants WHERE engagement_participant_id = :tid"
             ),
             {"tid": data["engagement_participant_id"]},
@@ -351,11 +354,13 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     assert str(slot_row.slot_start_time)[:5] == "10:00"
     assert slot_row.participant_department == "Engineering"
     assert slot_row.participant_blood_group == "O+"
+    assert not bool(slot_row.paid)
 
     instance_row = (
         await test_db_session.execute(
             text(
-                "SELECT user_id, engagement_id, package_id, status, assigned_at FROM assessment_instances WHERE user_id = :uid AND engagement_id = :eid"
+                "SELECT user_id, engagement_id, package_id, status, assigned_at, metsights_record_id "
+                "FROM assessment_instances WHERE user_id = :uid AND engagement_id = :eid"
             ),
             {"uid": data["user_id"], "eid": engagement_id},
         )
@@ -366,6 +371,7 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     assert instance_row.package_id == 1
     assert (instance_row.status or "").lower() == "active"
     assert instance_row.assigned_at is not None
+    assert not (instance_row.metsights_record_id or "").strip()
 
 
 @pytest.mark.asyncio
