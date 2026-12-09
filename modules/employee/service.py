@@ -31,7 +31,10 @@ from modules.employee.permissions import (
     frozen_grants,
     full_admin_only,
 )
+from common.phone import normalize_phone_for_storage, phone_lookup_candidates
 from modules.employee.repository import EmployeeRepository
+from modules.partners.models import PartnerRole
+from modules.partners.repository import PartnersRepository
 from modules.employee.schemas import (
     CategoryGrantRequest,
     EmployeeCreateRequest,
@@ -816,6 +819,23 @@ class EmployeeService:
             )
         return await self._repository.list_department_names_for_employee(db, employee_id=employee_id)
 
+    async def _resolve_expert_partner_by_phone(
+        self,
+        db: AsyncSession,
+        partners_repo: PartnersRepository,
+        phone: str,
+    ):
+        for candidate in phone_lookup_candidates(phone, strict=True):
+            for normalized in (candidate, normalize_phone_for_storage(candidate, strict=False)):
+                if not normalized:
+                    continue
+                partner = await partners_repo.get_by_phone_and_role(
+                    db, normalized, PartnerRole.expert.value
+                )
+                if partner is not None:
+                    return partner
+        return None
+
     async def replace_employee_departments(
         self,
         db: AsyncSession,
@@ -845,6 +865,29 @@ class EmployeeService:
                     error_code="INVALID_INPUT",
                     message=f"Unknown department '{raw}'",
                 ) from exc
+        dept_set = {d.value for d in parsed}
+        if EmployeeDepartmentName.ops_camp_crew.value in dept_set and EmployeeDepartmentName.ops.value not in dept_set:
+            raise AppError(
+                status_code=400,
+                error_code="INVALID_INPUT",
+                message="Ops Camp Crew requires the Ops department",
+            )
+        if EmployeeDepartmentName.expert_camp_crew.value in dept_set:
+            phone = (row.phone or "").strip()
+            if not phone:
+                raise AppError(
+                    status_code=400,
+                    error_code="INVALID_INPUT",
+                    message="Expert Camp Crew requires an employee phone matching an expert partner",
+                )
+            partners_repo = PartnersRepository()
+            expert_partner = await self._resolve_expert_partner_by_phone(db, partners_repo, phone)
+            if expert_partner is None or (expert_partner.status or "").lower() != "active":
+                raise AppError(
+                    status_code=400,
+                    error_code="INVALID_INPUT",
+                    message="Expert Camp Crew requires a phone number that matches an active expert partner",
+                )
         names = await self._repository.set_employee_departments(
             db, employee_id=employee_id, departments=parsed
         )

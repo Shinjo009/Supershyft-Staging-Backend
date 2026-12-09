@@ -110,6 +110,65 @@ def _participant_block_from_pd(
     }
 
 
+# Event emit blocks that templates may reference (e.g. system.auto_booking_failed).
+EVENT_TEMPLATE_CONTEXT_KEYS = (
+    "emergency",
+    "error",
+    "provider",
+    "booking",
+    "engagement",
+    "participant",
+)
+
+
+def extract_event_template_context(context: dict[str, Any] | None) -> dict[str, Any]:
+    """Pull template-facing event blocks out of an emit context."""
+    if not isinstance(context, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in EVENT_TEMPLATE_CONTEXT_KEYS:
+        block = context.get(key)
+        if isinstance(block, dict) and block:
+            out[key] = dict(block)
+    return out
+
+
+def attach_event_template_context(
+    member: dict[str, Any],
+    event_template_context: dict[str, Any] | None,
+) -> None:
+    """Copy emit event blocks onto a dispatch member for template resolution."""
+    if not isinstance(event_template_context, dict):
+        return
+    for key in EVENT_TEMPLATE_CONTEXT_KEYS:
+        block = event_template_context.get(key)
+        if isinstance(block, dict) and block:
+            member[key] = dict(block)
+
+
+def _enrich_event_template_blocks(context: dict[str, Any]) -> None:
+    """Fill gaps so camp13-style multi-field literals do not collapse to empty."""
+    emergency = context.get("emergency") if isinstance(context.get("emergency"), dict) else {}
+    booking = context.get("booking") if isinstance(context.get("booking"), dict) else {}
+    error = dict(context["error"]) if isinstance(context.get("error"), dict) else {}
+    provider = dict(context["provider"]) if isinstance(context.get("provider"), dict) else {}
+
+    summary = str(emergency.get("summary") or "").strip()
+    if not str(error.get("error_message") or "").strip() and summary:
+        error["error_message"] = summary
+    if error:
+        context["error"] = error
+
+    if not str(provider.get("name") or "").strip():
+        for candidate in (booking.get("provider"), emergency.get("source")):
+            name = str(candidate or "").strip()
+            if name:
+                provider["name"] = name
+                break
+    if provider:
+        context["provider"] = provider
+
+
 def build_member_context(
     member: dict[str, Any],
     *,
@@ -217,10 +276,25 @@ def build_member_context(
             "query_text": str(support_pd.get("query_text") or "").strip(),
         }
 
-    for key in ("engagement", "consultation", "booking"):
+    for key in ("engagement", "consultation", "booking", "emergency", "error", "provider"):
         block = member.get(key)
         if isinstance(block, dict) and block:
             context[key] = {k: v for k, v in block.items() if v is not None}
+
+    # Prefer emit-time participant over staff fallback when PD is empty (ops recipients).
+    emit_participant = member.get("participant")
+    if isinstance(emit_participant, dict) and emit_participant:
+        emit_name = str(emit_participant.get("name") or "").strip()
+        emit_phone = str(emit_participant.get("phone") or "").strip()
+        emit_email = str(emit_participant.get("email") or "").strip()
+        if emit_name or emit_phone or emit_email:
+            merged = dict(context.get("participant") or {})
+            for key, value in emit_participant.items():
+                if value is not None and str(value).strip():
+                    merged[key] = value
+            context["participant"] = merged
+
+    _enrich_event_template_blocks(context)
 
     if pd:
         coll_date = str(pd.get("collection_date") or "").strip()

@@ -128,6 +128,28 @@ def _integrity_error_reason(exc: IntegrityError) -> str:
     return "Database constraint violation"
 
 
+def _onboard_phone_mask_last4(phone: str | None) -> str | None:
+    if not phone:
+        return None
+    digits = "".join(c for c in str(phone) if c.isdigit())
+    if len(digits) >= 4:
+        return f"****{digits[-4:]}"
+    if digits:
+        return f"****{digits}"
+    return None
+
+
+def _onboard_email_attached_message(owner: User) -> str:
+    masked = _onboard_phone_mask_last4(owner.phone)
+    if masked:
+        return f"This email is attached with this number {masked}"
+    return "This email is attached with another account"
+
+
+def _non_null_profile_fields(data: dict) -> dict:
+    return {key: value for key, value in data.items() if value is not None}
+
+
 _diagnostics_repo = DiagnosticsRepository()
 
 
@@ -2514,6 +2536,25 @@ class UsersService:
 
         raise AppError(status_code=409, error_code="CONFLICT", message="Unable to create profile")
 
+    async def _raise_if_onboard_email_owned_by_other_user(
+        self,
+        db: AsyncSession,
+        *,
+        email: str | None,
+        user_id: int,
+    ) -> None:
+        candidate = (email or "").strip()
+        if not candidate or "@" not in candidate:
+            return
+
+        owner = await self._repository.get_user_by_email(db, candidate)
+        if owner is not None and int(owner.user_id) != int(user_id):
+            raise AppError(
+                status_code=409,
+                error_code="CONFLICT",
+                message=_onboard_email_attached_message(owner),
+            )
+
     async def _apply_email_if_different(
         self,
         db: AsyncSession,
@@ -2530,26 +2571,9 @@ class UsersService:
         if existing.lower() == candidate.lower():
             return user
 
-        owner = await self._repository.get_user_by_email(db, candidate)
-        if owner is not None and int(owner.user_id) != int(user.user_id):
-            if owner.parent_id is not None and int(owner.parent_id) == int(user.user_id):
-                try:
-                    alias = await self._allocate_plus_alias_email(db, candidate)
-                    await self._repository.update_user_partial(
-                        db, int(owner.user_id), {"email": alias}
-                    )
-                except IntegrityError as exc:
-                    raise AppError(
-                        status_code=409,
-                        error_code="CONFLICT",
-                        message=_integrity_error_reason(exc),
-                    ) from exc
-            else:
-                raise AppError(
-                    status_code=409,
-                    error_code="CONFLICT",
-                    message="Email already belongs to another user",
-                )
+        await self._raise_if_onboard_email_owned_by_other_user(
+            db, email=candidate, user_id=int(user.user_id)
+        )
 
         try:
             updated = await self._repository.update_user_partial(
@@ -2573,15 +2597,38 @@ class UsersService:
         create_data: dict,
     ) -> tuple[User, bool]:
         existing = await self.resolve_user_by_phone(db, phone)
-        if existing is None and email is not None:
-            existing = await self._repository.get_user_by_email(db, email)
+        email_candidate = patch_data.get("email")
+        if email_candidate is not None:
+            email_candidate = str(email_candidate).strip() or None
+        elif email is not None:
+            email_candidate = str(email).strip() or None
 
         if existing is None:
+            if email_candidate is not None:
+                owner = await self._repository.get_user_by_email(db, email_candidate)
+                if owner is not None:
+                    raise AppError(
+                        status_code=409,
+                        error_code="CONFLICT",
+                        message=_onboard_email_attached_message(owner),
+                    )
             user = User(**normalize_new_user_create_dict(create_data))
             user = await self._repository.create_user(db, user)
             return user, True
 
-        user = await self._repository.patch_missing_fields(db, user=existing, data=patch_data)
+        if email_candidate is not None:
+            await self._raise_if_onboard_email_owned_by_other_user(
+                db, email=email_candidate, user_id=int(existing.user_id)
+            )
+        profile_update = _non_null_profile_fields(patch_data)
+        if profile_update:
+            user = await self._repository.update_user_partial(
+                db, int(existing.user_id), profile_update
+            )
+            if user is None:
+                user = existing
+        else:
+            user = existing
         return user, False
 
     async def _resolve_blood_cabin_name_for_notify(
@@ -2716,7 +2763,7 @@ class UsersService:
         """B2C onboarding.
 
         Creates a new engagement for this user.
-        When ``payload.user_id`` is set, loads that user and skips personal-field create/patch.
+        When ``payload.user_id`` is set, loads that user and applies non-null personal fields from the payload.
         """
 
         onboarded_by_user_id = payload.user_id is not None
@@ -2725,25 +2772,39 @@ class UsersService:
             user = await self._repository.get_user_by_id(db, int(payload.user_id))
             if user is None:
                 raise AppError(status_code=404, error_code="USER_NOT_FOUND", message="User does not exist")
-            if not user.is_participant:
-                user.is_participant = True
-                db.add(user)
-                await db.flush()
             created = False
+            email = str(payload.email) if payload.email is not None else None
             from modules.engagements.participant_location import (
                 address_profile_update_from_onboard_payload,
                 onboard_payload_has_address,
             )
 
+            profile_update = _non_null_profile_fields(
+                {
+                    "first_name": payload.first_name,
+                    "last_name": payload.last_name,
+                    "age": payload.age,
+                    "email": email,
+                    "date_of_birth": payload.dob,
+                    "gender": payload.gender,
+                }
+            )
             if onboard_payload_has_address(payload):
-                profile_update = address_profile_update_from_onboard_payload(payload)
-                if profile_update:
-                    updated = await self._repository.update_user_partial(
-                        db, user.user_id, profile_update
-                    )
-                    if updated is not None:
-                        user = updated
-                    await self._sync_default_address_from_user(db, user)
+                profile_update.update(address_profile_update_from_onboard_payload(payload))
+
+            profile_update["is_participant"] = True
+            if email is not None:
+                await self._raise_if_onboard_email_owned_by_other_user(
+                    db, email=email, user_id=int(user.user_id)
+                )
+            if profile_update:
+                updated = await self._repository.update_user_partial(
+                    db, user.user_id, profile_update
+                )
+                if updated is not None:
+                    user = updated
+            if onboard_payload_has_address(payload):
+                await self._sync_default_address_from_user(db, user)
         else:
             email = str(payload.email) if payload.email is not None else None
 
@@ -2821,7 +2882,7 @@ class UsersService:
         )
 
         # Create a new engagement for this user.
-        # B2C engagements auto-assign default onboarding assistants from platform settings.
+        # B2C engagements auto-assign default camp crew from ops camp crew / expert camp crew.
         resolved_type_id, resolved_consultations = await _resolve_consultation_from_pkg(
             db, diagnostic_package_id, engagement_type_code,
         )
@@ -3232,10 +3293,11 @@ class UsersService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
-    ) -> UserOnboardResponse:
+    ) -> UserOnboardResponse | dict[str, Any]:
         """B2B onboarding.
 
         Links user to an existing engagement.
+        Group-paid auto-booking may return a dict with `_schedule_fulfillment`.
         """
 
         if self._engagements_service is None:
@@ -3302,58 +3364,6 @@ class UsersService:
             patch_data={**patch_data, "is_participant": True, "referred_by": code},
             create_data=create_data,
         )
-
-        # Age, email, and address fields: always overwrite when provided (even if already set).
-        # If email is owned by a sub-profile of this user, reclaim it (alias the sub first).
-        # Unrelated owners → 409; IntegrityError → 409 (never raw 500).
-        if email is not None:
-            owner = await self._repository.get_user_by_email(db, email)
-            if owner is not None and int(owner.user_id) != int(user.user_id):
-                if owner.parent_id is not None and int(owner.parent_id) == int(user.user_id):
-                    try:
-                        alias = await self._allocate_plus_alias_email(db, email)
-                        await self._repository.update_user_partial(
-                            db, int(owner.user_id), {"email": alias}
-                        )
-                    except IntegrityError as exc:
-                        raise AppError(
-                            status_code=409,
-                            error_code="CONFLICT",
-                            message=_integrity_error_reason(exc),
-                        ) from exc
-                else:
-                    raise AppError(
-                        status_code=409,
-                        error_code="CONFLICT",
-                        message="Email already belongs to another user",
-                    )
-
-        profile_update = {
-            key: value
-            for key, value in {
-                "age": payload.age,
-                "email": email,
-                "address": payload.address,
-                "pin_code": payload.pincode,
-                "city": payload.city,
-                "state": payload.state,
-                "country": payload.country,
-            }.items()
-            if value is not None
-        }
-        if profile_update:
-            try:
-                updated = await self._repository.update_user_partial(
-                    db, user.user_id, profile_update
-                )
-            except IntegrityError as exc:
-                raise AppError(
-                    status_code=409,
-                    error_code="CONFLICT",
-                    message=_integrity_error_reason(exc),
-                ) from exc
-            if updated is not None:
-                user = updated
 
         await self._sync_default_address_from_user(db, user)
 
@@ -3660,6 +3670,7 @@ class UsersService:
             blood_collection == BloodCollectionType.home_collection
             or str(blood_collection or "").strip().lower() == BloodCollectionType.home_collection.value
         )
+        schedule_members: list[dict[str, Any]] = []
         if (
             payment_type == EngagementPaymentType.paid_by_group.value
             and bool(engagement.auto_booking)
@@ -3667,12 +3678,9 @@ class UsersService:
         ):
             from modules.bookings import service as booking_service
 
-            await booking_service.fulfill_auto_partner_booking_for_members(
+            schedule_members = await booking_service.prepare_auto_partner_booking_for_members(
                 db,
                 members=[{"user_id": int(user.user_id), "engagement_id": int(engagement.engagement_id)}],
-                caller_user_id=int(user.user_id),
-                allow_active_engagement_status=True,
-                preserve_engagement_status=True,
             )
 
         mid = (
@@ -3680,7 +3688,7 @@ class UsersService:
             if assessment_instance is not None
             else None
         )
-        return UserOnboardResponse(
+        payload = UserOnboardResponse(
             user_id=user.user_id,
             created=created,
             is_participant=True,
@@ -3690,7 +3698,15 @@ class UsersService:
             assessment_instance_id=int(assessment_instance.assessment_instance_id) if assessment_instance is not None else None,
             metsights_record_id=metsights_record_id or mid,
             preview_available=preview_available,
-        )
+        ).model_dump()
+        if schedule_members:
+            payload["booking_status"] = "processing"
+            payload["_schedule_fulfillment"] = {
+                "members": schedule_members,
+                "caller_user_id": int(user.user_id),
+                "engagements_service": self._engagements_service,
+            }
+        return payload
 
     async def verify_engagement_onboard_pay(
         self,
@@ -3805,6 +3821,28 @@ class UsersService:
         pay_result["engagement_code"] = engagement.engagement_code
         return pay_result
 
+    async def _apply_family_member_location_from_payload(
+        self,
+        db: AsyncSession,
+        user: User,
+        member: FamilyOnboardMemberPayload,
+    ) -> User:
+        from modules.engagements.participant_location import (
+            address_profile_update_from_onboard_payload,
+            onboard_payload_has_address,
+        )
+
+        if not onboard_payload_has_address(member):
+            return user
+        profile_update = address_profile_update_from_onboard_payload(member)
+        if not profile_update:
+            return user
+        updated = await self._repository.update_user_partial(db, user.user_id, profile_update)
+        if updated is not None:
+            user = updated
+        await self._sync_default_address_from_user(db, user)
+        return user
+
     async def _get_or_create_sub_profile_for_booker(
         self,
         db: AsyncSession,
@@ -3823,44 +3861,47 @@ class UsersService:
         phone = str(member.phone).strip()
         existing = await self.resolve_user_by_phone(db, phone)
         if existing is not None:
-            if int(existing.parent_id or 0) == int(booker.user_id):
-                patch = {
-                    key: value
-                    for key, value in {
-                        "first_name": first_name,
-                        "last_name": last_name,
-                        "age": member.age,
-                        "date_of_birth": member.dob,
-                        "gender": member.gender,
-                        "city": member.city,
-                    }.items()
-                    if value is not None
+            member_email = str(member.email) if member.email is not None else None
+            patch = _non_null_profile_fields(
+                {
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "age": member.age,
+                    "date_of_birth": member.dob,
+                    "gender": member.gender,
+                    "city": member.city,
+                    "email": member_email,
+                    "is_participant": True,
                 }
-                if patch:
-                    updated = await self._repository.patch_missing_fields(db, user=existing, data=patch)
-                    if updated is not None:
-                        existing = updated
-                if member.email is not None:
-                    existing = await self._apply_email_if_different(
-                        db, existing, str(member.email)
-                    )
-                if not existing.is_participant:
-                    existing.is_participant = True
-                    db.add(existing)
-                    await db.flush()
-                return existing, False
-
-            if member.email is not None:
-                existing = await self._apply_email_if_different(
-                    db, existing, str(member.email)
+            )
+            if member_email is not None:
+                await self._raise_if_onboard_email_owned_by_other_user(
+                    db, email=member_email, user_id=int(existing.user_id)
                 )
-            if not existing.is_participant:
+            if patch:
+                updated = await self._repository.update_user_partial(
+                    db, int(existing.user_id), patch
+                )
+                if updated is not None:
+                    existing = updated
+            elif not existing.is_participant:
                 existing.is_participant = True
                 db.add(existing)
                 await db.flush()
+            existing = await self._apply_family_member_location_from_payload(
+                db, existing, member
+            )
             return existing, False
 
         email_to_use = str(member.email) if member.email is not None else None
+        if email_to_use is not None:
+            owner = await self._repository.get_user_by_email(db, email_to_use)
+            if owner is not None:
+                raise AppError(
+                    status_code=409,
+                    error_code="CONFLICT",
+                    message=_onboard_email_attached_message(owner),
+                )
         if email_to_use is None:
             if not booker.email or "@" not in booker.email:
                 raise AppError(status_code=400, error_code="INVALID_INPUT", message="Invalid request")
@@ -3883,6 +3924,9 @@ class UsersService:
         created_user.is_participant = True
         db.add(created_user)
         await db.flush()
+        created_user = await self._apply_family_member_location_from_payload(
+            db, created_user, member
+        )
         return created_user, True
 
     async def _unpaid_family_pay_members_for_booker(
@@ -4137,20 +4181,43 @@ class UsersService:
                 db, diagnostic_package_id, engagement_type_code,
             )
 
+            from modules.engagements.enums import BloodCollectionType
+            from modules.engagements.participant_location import (
+                copy_engagement_location_to_participant,
+                copy_onboard_payload_location_to_participant,
+                is_home_blood_collection,
+                onboard_payload_has_address,
+            )
+
+            bct = onboarding_defaults.blood_collection_type
+            bct_val = (bct.value if hasattr(bct, "value") else str(bct or "")).strip().lower()
+            onboard_home = bct_val == BloodCollectionType.home_collection.value
+            engagement_city = member.city or member_user.city
+            if onboard_home:
+                engagement_address = None
+                engagement_pincode = None
+                engagement_state = None
+                engagement_country = None
+            else:
+                engagement_address = member.address
+                engagement_pincode = member.pincode
+                engagement_state = member.state
+                engagement_country = member.country
+
             engagement = await self._engagements_service.create_b2c_engagement(
                 db,
                 user_first_name=member_user.first_name,
                 engagement_date=member.blood_collection_date or date.today(),
-                city=member.city or member_user.city,
+                city=engagement_city,
                 assessment_package_id=assessment_package_id,
                 diagnostic_package_id=diagnostic_package_id,
                 engagement_type=resolved_type_id,
                 blood_collection_type=onboarding_defaults.blood_collection_type,
                 consultations=resolved_consultations,
-                address=member.address,
-                pincode=member.pincode,
-                state=member.state,
-                country=member.country,
+                address=engagement_address,
+                pincode=engagement_pincode,
+                state=engagement_state,
+                country=engagement_country,
                 create_profile_on_metsights=onboarding_defaults.create_profile_on_metsights,
                 enroll_for_fitprint_full=onboarding_defaults.enroll_for_fitprint_full,
                 **b2c_engagement_create_kwargs_from_defaults(
@@ -4178,6 +4245,13 @@ class UsersService:
                 booker_relation=member.relation,
                 blood_collection_time_slot_id=member.blood_collection_time_slot_id,
             )
+            if is_home_blood_collection(engagement):
+                if onboard_payload_has_address(member):
+                    copy_onboard_payload_location_to_participant(participant, member)
+            else:
+                copy_engagement_location_to_participant(participant, engagement)
+            db.add(participant)
+            await db.flush()
 
             member_results.append(
                 FamilyOnboardMemberResponse(
@@ -4326,12 +4400,6 @@ class UsersService:
             bookings_result = await db.execute(select(Booking).where(Booking.booking_id.in_(booking_ids)))
             bookings = list(bookings_result.scalars().all())
             order_members = booking_service._members_from_order_bookings(bookings)
-            pay_member_results: dict[tuple[int, int], dict[str, Any]] = {}
-            for pay_member in pay_result.get("members") or []:
-                uid = pay_member.get("user_id")
-                eid = pay_member.get("engagement_id")
-                if uid is not None and eid is not None:
-                    pay_member_results[(int(uid), int(eid))] = pay_member
             await self._promote_family_engagements_to_scheduled(
                 db,
                 engagement_ids=[int(m["engagement_id"]) for m in order_members],
@@ -4367,18 +4435,8 @@ class UsersService:
                     user_id=int(member["user_id"]),
                     engagement_id=int(member["engagement_id"]),
                 )
-                pay_member_result = pay_member_results.get(
-                    (int(member["user_id"]), int(member["engagement_id"]))
-                )
-                vendor_booking_id = (
-                    (pay_member_result.get("booking_id") or "").strip()
-                    if pay_member_result is not None
-                    else ""
-                )
-                vendor_already_notified = bool(engagement.auto_booking) and (
-                    (pay_member_result or {}).get("status") == "success" and bool(vendor_booking_id)
-                )
-                if not vendor_already_notified:
+                # Auto-booking notifies after provider success in background; avoid duplicate here.
+                if not bool(engagement.auto_booking):
                     from modules.engagements.blood_bookings_access import (
                         get_current_row,
                         read_schedule_from_row,

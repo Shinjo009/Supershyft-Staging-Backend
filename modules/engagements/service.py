@@ -1821,6 +1821,12 @@ class EngagementsService:
                 camp_no=int(engagement.camp_no),
             )
 
+        await self._assign_default_onboarding_assistants(
+            db,
+            engagement_id=int(engagement.engagement_id),
+            organization_id=engagement.organization_id,
+        )
+
         return engagement
 
     async def change_engagement_status_for_employee(
@@ -1941,10 +1947,11 @@ class EngagementsService:
         payment_type: EngagementPaymentType | None = None,
         auto_booking: bool = False,
     ) -> Engagement:
-        """Create a B2C engagement and auto-assign default onboarding assistants from ops department.
+        """Create a B2C engagement and auto-assign default camp crew from ops camp crew.
 
         B2C engagements are created automatically during public user onboarding.
-        Default assistants are active employees tagged with the ops department.
+        Default staff are ops camp crew employees; default experts are expert partners
+        matched to expert camp crew employees by phone.
 
         When location fields are incomplete and an address (or address parts) is
         available, missing fields are filled via the configured geocoding provider
@@ -2425,8 +2432,57 @@ class EngagementsService:
         from modules.employee.models import EmployeeDepartmentName
 
         return await self._employee_repository.list_active_employee_ids_by_department(
-            db, department=EmployeeDepartmentName.ops
+            db, department=EmployeeDepartmentName.ops_camp_crew
         )
+
+    async def _assign_default_expert_partner_ids(self, db: AsyncSession) -> list[int]:
+        from modules.employee.models import EmployeeDepartmentName
+
+        employee_ids = await self._employee_repository.list_active_employee_ids_by_department(
+            db, department=EmployeeDepartmentName.expert_camp_crew
+        )
+        partner_ids: list[int] = []
+        seen: set[int] = set()
+        for employee_id in employee_ids:
+            emp = await self._employee_repository.get_by_id(db, employee_id)
+            if emp is None or (emp.status or "").lower() != "active":
+                continue
+            phone = (emp.phone or "").strip()
+            if not phone:
+                logger.warning(
+                    "Skipping default expert partner for employee %s: no phone",
+                    employee_id,
+                )
+                continue
+            partner = await self._resolve_expert_partner_for_employee_phone(db, phone)
+            if partner is None:
+                logger.warning(
+                    "Skipping default expert partner for employee %s: no expert partner match",
+                    employee_id,
+                )
+                continue
+            if (partner.status or "").lower() != "active":
+                continue
+            pid = int(partner.partner_id)
+            if pid in seen:
+                continue
+            seen.add(pid)
+            partner_ids.append(pid)
+        return partner_ids
+
+    async def _resolve_expert_partner_for_employee_phone(self, db: AsyncSession, phone: str):
+        from common.phone import normalize_phone_for_storage
+
+        for candidate in _phone_lookup_candidates(phone, strict=True):
+            for normalized in (candidate, normalize_phone_for_storage(candidate, strict=False)):
+                if not normalized:
+                    continue
+                partner = await self._partners_repository.get_by_phone_and_role(
+                    db, normalized, PartnerRole.expert.value
+                )
+                if partner is not None:
+                    return partner
+        return None
 
     async def _assign_default_onboarding_assistants(
         self,
@@ -2437,16 +2493,14 @@ class EngagementsService:
     ) -> None:
         _ = organization_id
         employee_ids = await self._resolve_default_onboarding_assistant_employee_ids(db)
-        if not employee_ids:
-            return
 
         for employee_id in employee_ids:
             emp = await self._employee_repository.get_by_id(db, employee_id)
             if emp is None:
-                logger.warning("Skipping default onboarding assistant %s: employee not found", employee_id)
+                logger.warning("Skipping default camp crew member %s: employee not found", employee_id)
                 continue
             if (emp.status or "").lower() != "active":
-                logger.warning("Skipping default onboarding assistant %s: employee not active", employee_id)
+                logger.warning("Skipping default camp crew member %s: employee not active", employee_id)
                 continue
 
             existing = await self._repository.get_onboarding_assistant_assignment(
@@ -2461,6 +2515,22 @@ class EngagementsService:
                 engagement_id=engagement_id,
                 partner_id=None,
                 employee_id=employee_id,
+            )
+            await self._repository.create_onboarding_assistant_assignment(db, assignment)
+
+        partner_ids = await self._assign_default_expert_partner_ids(db)
+        for partner_id in partner_ids:
+            existing = await self._repository.get_onboarding_assistant_assignment(
+                db,
+                engagement_id=engagement_id,
+                partner_id=partner_id,
+            )
+            if existing is not None:
+                continue
+            assignment = OnboardingAssistantAssignment(
+                engagement_id=engagement_id,
+                partner_id=partner_id,
+                employee_id=None,
             )
             await self._repository.create_onboarding_assistant_assignment(db, assignment)
 

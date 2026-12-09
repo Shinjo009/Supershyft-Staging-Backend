@@ -71,7 +71,9 @@ class EmployeeStatusUpdateRequest(BaseModel):
 
 
 class EmployeeDepartmentsUpdate(BaseModel):
-    departments: list[Literal["tech", "design", "ops"]] = Field(default_factory=list)
+    departments: list[
+        Literal["tech", "design", "ops", "ops_camp_crew", "expert_camp_crew"]
+    ] = Field(default_factory=list)
 
 
 class EmployeeListItem(BaseModel):

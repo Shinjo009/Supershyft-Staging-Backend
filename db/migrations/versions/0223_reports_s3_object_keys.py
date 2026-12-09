@@ -1,7 +1,7 @@
 """Add S3 object-key fields for Blood and Bio-AI reports.
 
-Revision ID: 0222_reports_s3_object_keys
-Revises: 0221_booking_fulfillment_status
+Revision ID: 0223_reports_s3_object_keys
+Revises: 0222_camp_crew_departments
 
 Existing report URL fields remain unchanged.
 """
@@ -12,8 +12,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy import inspect, text
 
-revision = "0222_reports_s3_object_keys"
-down_revision = "0221_booking_fulfillment_status"
+revision = "0223_reports_s3_object_keys"
+down_revision = "0222_camp_crew_departments"
 branch_labels = None
 depends_on = None
 

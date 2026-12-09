@@ -22,7 +22,10 @@ from modules.notifications.service import NotificationsService
 from modules.platform_settings.dependencies import get_platform_settings_service_readonly
 from modules.questionnaire.models import QuestionnaireCategory
 from modules.questionnaire.repository import QuestionnaireRepository
-from modules.reports.blood_report_archival import is_archived_blood_report_url
+from modules.reports.blood_report_archival import (
+    BloodReportArchiveResult,
+    is_archived_blood_report_url,
+)
 from modules.reports.models import IndividualHealthReport
 from modules.users.models import User
 from modules.users.repository import UsersRepository
@@ -206,6 +209,32 @@ async def _fake_resolve_persistable_diagnostic_report_url(
     return _ARCHIVED_REPORT_URL
 
 
+def _archive_result_stub(resolve_url):
+    """Adapt a URL-returning fake to ``resolve_blood_report_archive_result``.
+
+    load_blood_reports calls the S3-aware resolver, which takes ``existing_s3_key``
+    and returns a ``BloodReportArchiveResult``; the fakes here only decide the URL.
+    """
+
+    async def _stub(
+        healthians_url,
+        *,
+        is_full_report,
+        existing_url,
+        assessment_instance_id,
+        existing_s3_key=None,
+    ):
+        url = await resolve_url(
+            healthians_url,
+            is_full_report=is_full_report,
+            existing_url=existing_url,
+            assessment_instance_id=assessment_instance_id,
+        )
+        return BloodReportArchiveResult(url=url) if url else None
+
+    return _stub
+
+
 def _build_services_without_resolve_mock(
     monkeypatch,
 ) -> tuple[MetsightsService, MetsightsSyncService, AssessmentsService, NotificationsService]:
@@ -227,8 +256,8 @@ def _build_services_without_resolve_mock(
 def _build_services(monkeypatch) -> tuple[MetsightsService, MetsightsSyncService, AssessmentsService, NotificationsService]:
     monkeypatch.setattr(settings, "METSIGHTS_API_KEY", "test-key")
     monkeypatch.setattr(
-        "modules.notifications.load_blood_reports.resolve_persistable_diagnostic_report_url",
-        _fake_resolve_persistable_diagnostic_report_url,
+        "modules.notifications.load_blood_reports.resolve_blood_report_archive_result",
+        _archive_result_stub(_fake_resolve_persistable_diagnostic_report_url),
     )
     metsights_service = MetsightsService(client=MetsightsClient())
     sync_service = MetsightsSyncService(
@@ -2095,8 +2124,8 @@ async def test_load_blood_reports_archival_failure_skips_healthians_url(
     metsights_service, sync_service, assessments_service, notifications_service = _build_services(monkeypatch)
 
     monkeypatch.setattr(
-        "modules.notifications.load_blood_reports.resolve_persistable_diagnostic_report_url",
-        _fail_resolve,
+        "modules.notifications.load_blood_reports.resolve_blood_report_archive_result",
+        _archive_result_stub(_fail_resolve),
     )
 
     async def _fake_token():
@@ -2209,8 +2238,8 @@ async def test_load_blood_reports_reuses_existing_archived_url_without_rearchive
     metsights_service, sync_service, assessments_service, notifications_service = _build_services(monkeypatch)
 
     monkeypatch.setattr(
-        "modules.notifications.load_blood_reports.resolve_persistable_diagnostic_report_url",
-        _tracking_resolve,
+        "modules.notifications.load_blood_reports.resolve_blood_report_archive_result",
+        _archive_result_stub(_tracking_resolve),
     )
 
     async def _fake_token():

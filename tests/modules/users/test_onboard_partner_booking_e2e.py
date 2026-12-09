@@ -81,10 +81,10 @@ async def test_b2b_onboard_group_paid_triggers_fulfill_auto_booking(async_client
     )
     await test_db_session.commit()
 
-    fulfill_mock = AsyncMock(return_value=[{"status": "success"}])
+    schedule_mock = AsyncMock()
     with patch(
-        "modules.bookings.service.fulfill_auto_partner_booking_for_members",
-        fulfill_mock,
+        "modules.bookings.booking_fulfillment_job.schedule_auto_booking_fulfillment",
+        schedule_mock,
     ), patch(
         "modules.users.service.UsersService._create_metsights_profile_for_engagement",
         new_callable=AsyncMock,
@@ -106,16 +106,29 @@ async def test_b2b_onboard_group_paid_triggers_fulfill_auto_booking(async_client
         )
 
     assert response.status_code == 200
-    fulfill_mock.assert_awaited_once()
-    call_kwargs = fulfill_mock.await_args.kwargs
+    body = response.json()["data"]
+    assert body.get("booking_status") == "processing"
+    schedule_mock.assert_awaited_once()
+    call_kwargs = schedule_mock.await_args.kwargs
     assert call_kwargs["members"][0]["engagement_id"] == 3101
+
+    ep_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT booking_fulfillment_status FROM engagement_participants "
+                "WHERE engagement_id = 3101"
+            )
+        )
+    ).one()
+    assert ep_row.booking_fulfillment_status == "pending"
 
 
 @pytest.mark.asyncio
-async def test_family_onboard_confirm_payment_freezes_when_auto_booking(
+async def test_family_onboard_confirm_payment_schedules_when_auto_booking(
     async_client, test_db_session, monkeypatch,
 ):
     await seed_family_onboard_b2c_onboarding_settings(test_db_session, auto_booking=True)
+    monkeypatch.setattr(settings, "NOTIFICATION_DEFER_HTTP_DELIVERY", True)
     monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "test_razorpay_secret")
     monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum")
     monkeypatch.setattr(
@@ -182,6 +195,7 @@ async def test_family_onboard_confirm_payment_freezes_when_auto_booking(
     payment_id = "pay_family_freeze_1"
     signature = _razorpay_signature(order_id=order_id, payment_id=payment_id)
 
+    schedule_mock = AsyncMock()
     freeze_mock = AsyncMock(
         return_value={"status": True, "resCode": "RES0001", "message": "ok", "data": {"slot_id": "stm-family-1"}},
     )
@@ -189,16 +203,9 @@ async def test_family_onboard_confirm_payment_freezes_when_auto_booking(
         return_value={"status": True, "booking_id": "HI-FAM-1", "message": "OK"},
     )
 
-    _healthians_loc = {"zone_id": "440", "lat": "28.6", "long": "77.2", "zipcode": "110001"}
-
     with patch(
-        "modules.bookings.service.healthians_client.get_access_token",
-        new_callable=AsyncMock,
-        return_value="tok",
-    ), patch(
-        "modules.bookings.service._ensure_healthians_zone_for_slots",
-        new_callable=AsyncMock,
-        return_value=(_healthians_loc, None),
+        "modules.bookings.booking_fulfillment_job.schedule_auto_booking_fulfillment",
+        schedule_mock,
     ), patch(
         "modules.bookings.service.healthians_client.freeze_slot_v1",
         freeze_mock,
@@ -221,8 +228,11 @@ async def test_family_onboard_confirm_payment_freezes_when_auto_booking(
         )
 
     assert confirm_resp.status_code == 200
-    freeze_mock.assert_awaited()
-    create_mock.assert_awaited()
+    members = confirm_resp.json()["data"]["members"]
+    assert members[0]["booking_status"] == "processing"
+    schedule_mock.assert_awaited_once()
+    freeze_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
 
     status_row = (
         await test_db_session.execute(
@@ -231,6 +241,18 @@ async def test_family_onboard_confirm_payment_freezes_when_auto_booking(
         )
     ).first()
     assert engagement_status_is(status_row.status, "scheduled")
+
+    ep_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT paid, booking_fulfillment_status FROM engagement_participants "
+                "WHERE engagement_id = :eid"
+            ),
+            {"eid": engagement_id},
+        )
+    ).one()
+    assert bool(ep_row.paid) is True
+    assert ep_row.booking_fulfillment_status == "pending"
 
 
 @pytest.mark.asyncio

@@ -245,11 +245,33 @@ def summarize_bioai_pdf_result(result: BioAiPdfResult) -> dict[str, Any]:
     }
 
 
+def _same_origin(url: str, base: str) -> bool:
+    from urllib.parse import urlsplit
+
+    a, b = urlsplit(url), urlsplit(base)
+    return (a.scheme.lower(), a.netloc.lower()) == (b.scheme.lower(), b.netloc.lower())
+
+
 def _legacy_report_url_for_slug(slug: str, *, report_url: str | None = None) -> str:
+    """Permanent URL for ``slug``.
+
+    A URL reported by Hostinger (``X-Report-Url``) is used only when it names
+    the same slug and, when ``BIO_AI_REPORTS_BASE_URL`` is set, the same origin;
+    otherwise the URL is built from the configured base.
+    """
     cleaned_url = (report_url or "").strip()
-    if cleaned_url and is_bio_ai_reports_permanent_url(cleaned_url):
-        return cleaned_url
     base = (settings.BIO_AI_REPORTS_BASE_URL or "").strip().rstrip("/")
+    if (
+        cleaned_url
+        and is_bio_ai_reports_permanent_url(cleaned_url)
+        and extract_slug_from_report_url(cleaned_url) == slug.strip()
+        and (not base or _same_origin(cleaned_url, base))
+    ):
+        return cleaned_url
+    if cleaned_url:
+        logger.warning(
+            "Ignoring bio-ai-reports X-Report-Url that does not match slug/origin"
+        )
     if not base:
         raise AppError(
             status_code=500,
@@ -1171,6 +1193,12 @@ async def _regenerate_permanent_bio_ai_report_url_locked(
     if date_override:
         apply_assessment_date_override(bioreport_payload, date_override)
 
+    # The regenerate call overwrites the PDF behind this slug, and the S3 key
+    # is the same for every version of it. If the call then fails after Hostinger
+    # already regenerated, a still-stored key would keep delivering the old PDF.
+    # Clear it durably first; callers store a key again only after a fresh upload.
+    await _clear_bioai_s3_key_before_regenerate(db, slug=slug)
+
     request_payload = bioreport_pdf_sync_request_payload(bioreport_payload, slug=slug)
     pdf_holder: dict[str, BioAiPdfResult | None] = {"result": None}
 
@@ -1259,6 +1287,27 @@ async def _regenerate_permanent_bio_ai_report_url_locked(
         slug=slug,
         s3_refreshed=False,
     )
+
+
+async def _clear_bioai_s3_key_before_regenerate(db: AsyncSession, *, slug: str) -> None:
+    """Clear every stored ``report_s3_key`` for ``slug`` and commit before regenerating.
+
+    Runs after ``_generate_bioreport_payload`` has rolled the session back, so the
+    commit carries only this UPDATE. Any failure propagates and the regenerate
+    call is not made (fail closed). Delivery meanwhile uses the stored URL.
+    """
+    from sqlalchemy import update
+
+    from modules.reports.models import IndividualHealthReport
+
+    key = bioai_s3_key_for_slug(slug)
+    await db.execute(
+        update(IndividualHealthReport)
+        .where(IndividualHealthReport.report_s3_key == key)
+        .values(report_s3_key=None)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
 
 
 async def _generate_bioreport_payload(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -228,6 +229,11 @@ async def test_regenerate_permanent_bio_ai_report_url_calls_client(monkeypatch):
         "modules.bioai_report.pdf_registration.tracked_integration_call",
         fake_tracked,
     )
+    clear_key = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "modules.bioai_report.pdf_registration._clear_bioai_s3_key_before_regenerate",
+        clear_key,
+    )
 
     result = await regenerate_permanent_bio_ai_report_url(
         db=None,
@@ -244,6 +250,7 @@ async def test_regenerate_permanent_bio_ai_report_url_calls_client(monkeypatch):
     assert result.s3_refreshed is False
     assert captured["slug"] == "existing-slug"
     assert bioreport_regenerate_endpoint() in captured["api_urls"]
+    clear_key.assert_awaited_once_with(None, slug="existing-slug")
 
 
 @pytest.mark.asyncio
@@ -641,6 +648,10 @@ async def test_regenerate_engagement_date_source_uses_camp_collection_date(monke
     monkeypatch.setattr(
         "modules.bioai_report.pdf_registration.tracked_integration_call",
         fake_tracked,
+    )
+    monkeypatch.setattr(
+        "modules.bioai_report.pdf_registration._clear_bioai_s3_key_before_regenerate",
+        AsyncMock(return_value=None),
     )
 
     await regenerate_permanent_bio_ai_report_url(

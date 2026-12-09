@@ -256,7 +256,7 @@ async def test_get_nonexistent_assignment_returns_none(test_db_session):
 
 @pytest.mark.asyncio
 async def test_b2c_engagement_assigns_no_assistants_when_no_ops_employees(test_db_session):
-    """B2C engagements assign nothing when no active ops department members exist."""
+    """B2C engagements assign nothing when no active ops camp crew members exist."""
     await test_db_session.execute(
         text(
             "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
@@ -300,7 +300,7 @@ async def test_b2c_engagement_assigns_no_assistants_when_no_ops_employees(test_d
 
 @pytest.mark.asyncio
 async def test_b2c_engagement_assigns_default_assistants_from_ops_department(test_db_session):
-    """B2C engagements auto-assign active employees in the ops department."""
+    """B2C engagements auto-assign active employees in the ops camp crew department."""
     await test_db_session.execute(
         text(
             "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
@@ -330,8 +330,12 @@ async def test_b2c_engagement_assigns_default_assistants_from_ops_department(tes
         phone="5011000000",
         commit=False,
     )
-    await seed_employee_departments(test_db_session, employee_id=110, departments=["ops"], commit=False)
-    await seed_employee_departments(test_db_session, employee_id=111, departments=["ops"], commit=False)
+    await seed_employee_departments(
+        test_db_session, employee_id=110, departments=["ops", "ops_camp_crew"], commit=False
+    )
+    await seed_employee_departments(
+        test_db_session, employee_id=111, departments=["ops", "ops_camp_crew"], commit=False
+    )
     await test_db_session.execute(text("DELETE FROM platform_settings"))
     await test_db_session.execute(
         text(
@@ -359,3 +363,67 @@ async def test_b2c_engagement_assigns_default_assistants_from_ops_department(tes
     )
     assigned_ids = sorted(a.employee_id for a in assignments)
     assert assigned_ids == [110, 111]
+
+
+@pytest.mark.asyncio
+async def test_b2c_engagement_assigns_default_expert_partners_from_expert_camp_crew(test_db_session):
+    """B2C engagements auto-assign expert partners for expert camp crew employees."""
+    await test_db_session.execute(
+        text(
+            "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
+            "VALUES (1, 'PKG1', 'Package 1', 1) ON CONFLICT (package_id) DO NOTHING"
+        )
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO diagnostic_package (diagnostic_package_id, reference_id, package_name, diagnostic_provider, status) "
+            "VALUES (1, 'REF1', 'Diag 1', 'healthians', 1) "
+            "ON CONFLICT (diagnostic_package_id) DO UPDATE SET status = EXCLUDED.status"
+        )
+    )
+    shared_phone = "5020000001"
+    await seed_partner(
+        test_db_session,
+        partner_id=501,
+        role="expert",
+        phone=shared_phone,
+        commit=False,
+    )
+    await seed_employee(
+        test_db_session,
+        employee_id=112,
+        role="admin",
+        name="Expert Crew Staff",
+        phone=shared_phone,
+        commit=False,
+    )
+    await seed_employee_departments(
+        test_db_session, employee_id=112, departments=["expert_camp_crew"], commit=False
+    )
+    await test_db_session.execute(text("DELETE FROM platform_settings"))
+    await test_db_session.execute(
+        text(
+            "INSERT INTO platform_settings "
+            "(settings_id, b2c_default_assessment_package_id, b2c_default_diagnostic_package_id) "
+            "VALUES (1, 1, 1)"
+        )
+    )
+    await test_db_session.commit()
+
+    service = EngagementsService(EngagementsRepository())
+    engagement = await service.create_b2c_engagement(
+        test_db_session,
+        user_first_name="Test",
+        engagement_date=date(2026, 2, 1),
+        city="Mumbai",
+        assessment_package_id=1,
+        diagnostic_package_id=1,
+    )
+    await test_db_session.commit()
+
+    repository = EngagementsRepository()
+    assignments = await repository.list_onboarding_assistants(
+        test_db_session, engagement_id=engagement.engagement_id
+    )
+    partner_ids = sorted(a.partner_id for a in assignments if a.partner_id is not None)
+    assert partner_ids == [501]

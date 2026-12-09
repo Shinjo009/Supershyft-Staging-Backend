@@ -262,6 +262,8 @@ KNOWN_RECIPIENT_TYPES: frozenset[str] = frozenset(
         "departments.ops",
         "departments.tech",
         "departments.design",
+        "departments.ops_camp_crew",
+        "departments.expert_camp_crew",
         "custom",
         "payload",
     }
@@ -271,7 +273,7 @@ RECIPIENT_PAYLOAD_HINTS: dict[str, str] = {
     "user": "user_id or participant_user_id (or user_ids)",
     "members": "members[] or member_contacts[]",
     "booker": "booker_user_id or booker_contact",
-    "assistants": "engagement_id → all onboarding assistants",
+    "assistants": "engagement_id → all camp crew",
     "assistants.phlebo": "engagement_id → phlebo assistants",
     "assistants.expert": "engagement_id → expert assistants",
     "assistants.staff": "engagement_id → staff assistants",
@@ -279,6 +281,8 @@ RECIPIENT_PAYLOAD_HINTS: dict[str, str] = {
     "departments.ops": "active employees in ops department",
     "departments.tech": "active employees in tech department",
     "departments.design": "active employees in design department",
+    "departments.ops_camp_crew": "active employees in ops camp crew department",
+    "departments.expert_camp_crew": "active employees in expert camp crew department",
     "custom": "phones and emails configured on this binding",
     "payload": "phone or email path from API emit context (per binding)",
 }

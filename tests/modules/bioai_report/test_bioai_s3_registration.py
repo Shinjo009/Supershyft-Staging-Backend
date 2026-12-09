@@ -132,8 +132,16 @@ def registration_harness(monkeypatch):
         "modules.bioai_report.pdf_registration.tracked_integration_call",
         tracking_wrapper,
     )
+    # Unit tests run with db=None: record the pre-regenerate key clear instead of
+    # executing SQL (its SQL is covered in test_bioai_regenerate_key_clear.py).
+    clear_key = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        "modules.bioai_report.pdf_registration._clear_bioai_s3_key_before_regenerate",
+        clear_key,
+    )
     return {
         "audit_payloads": audit_payloads,
+        "clear_key": clear_key,
         # Avoid importing the full BioReportService dependency graph in unit tests.
         "bio_report_service": object(),
     }
@@ -433,11 +441,19 @@ async def test_regenerate_json_fallback_clears_existing_s3_key(
 
 
 @pytest.mark.asyncio
-async def test_complete_regeneration_failure_preserves_existing_key(
+async def test_regeneration_failure_after_key_clear_leaves_no_stale_key(
     registration_harness, monkeypatch
 ):
+    """H1: the stored key is cleared (and committed) before Hostinger is called.
+
+    If Hostinger regenerated but our call then failed, a kept key would keep
+    delivering the old PDF for this slug; with it cleared, delivery uses the URL.
+    """
+    clear_key = registration_harness["clear_key"]
+
     class FakeClient:
         async def regenerate_report_pdf(self, payload, *, slug):
+            assert clear_key.await_count == 1, "key must be cleared before Hostinger"
             raise AppError(
                 status_code=502,
                 error_code="BIO_AI_REPORTS_ERROR",
@@ -464,7 +480,9 @@ async def test_complete_regeneration_failure_preserves_existing_key(
             bio_ai_reports_client=FakeClient(),
         )
 
-    # Callers must not apply the result when regeneration raised.
+    clear_key.assert_awaited_once_with(None, slug=SLUG)
+    # Callers must not apply a result when regeneration raised: the in-memory
+    # row is untouched; the database key was already cleared above.
     assert existing.report_s3_key == S3_KEY
     assert existing.report_url == LEGACY_URL
 

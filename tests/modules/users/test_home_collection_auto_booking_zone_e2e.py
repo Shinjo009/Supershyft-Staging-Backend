@@ -18,6 +18,8 @@ async def test_b2b_home_auto_book_resolves_zone_on_participant_before_create_boo
     async_client, test_db_session, monkeypatch,
 ):
     monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum")
+    # Run fulfillment inline so Healthians mocks stay active for the request.
+    monkeypatch.setattr(settings, "NOTIFICATION_DEFER_HTTP_DELIVERY", False)
 
     await test_db_session.execute(
         text(
@@ -30,7 +32,10 @@ async def test_b2b_home_auto_book_resolves_zone_on_participant_before_create_boo
             "INSERT INTO diagnostic_package "
             "(diagnostic_package_id, reference_id, package_name, diagnostic_provider, status, external_package_code) "
             "VALUES (1, 'REF1', 'Diag', 'healthians', 1, '12992') "
-            "ON CONFLICT (diagnostic_package_id) DO NOTHING"
+            "ON CONFLICT (diagnostic_package_id) DO UPDATE SET "
+            "diagnostic_provider = EXCLUDED.diagnostic_provider, "
+            "external_package_code = EXCLUDED.external_package_code, "
+            "status = EXCLUDED.status"
         )
     )
     await test_db_session.execute(

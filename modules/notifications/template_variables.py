@@ -32,21 +32,76 @@ def _get_nested(context: dict[str, Any], path: str) -> str:
 
 
 def _normalize_slot_source(source: str) -> str:
-    """Accept admin-style `{{user.first_name}}` stored as source instead of a context path."""
+    """Accept admin-style `{{user.first_name}}` / `[[path]]` stored as source instead of a path."""
     trimmed = source.strip()
-    match = re.fullmatch(r"\{\{([^}]+)\}\}", trimmed)
+    match = re.fullmatch(r"\{\{([^}]+)\}\}", trimmed) or re.fullmatch(
+        r"\[\[([^\]]+)\]\]", trimmed
+    )
     if match:
         return _expand_email_placeholder(match.group(1).strip())
     return trimmed
+
+
+def _salvage_empty_placeholder_literal(context: dict[str, Any]) -> str:
+    """When a placeholder-only literal resolves empty, pick a diagnostic fallback."""
+    for path in (
+        "error.error_message",
+        "emergency.summary",
+        "provider.name",
+        "booking.provider",
+        "participant.name",
+        "emergency.title",
+    ):
+        value = _get_nested(context, path)
+        if value:
+            return value
+    return "none"
+
+
+def _is_corrupted_multi_mustache_source(source: str) -> bool:
+    """Detect greedy-admin saves like `a}}|{{b}}|{{c` stored as source instead of literal."""
+    if source in ("", "literal") or source.startswith("expression:"):
+        return False
+    return "{{" in source or "}}" in source or "[[" in source or "]]" in source
+
+
+def _rebuild_template_from_corrupted_source(source: str) -> str:
+    raw = source.strip()
+    if not (raw.startswith("{{") or raw.startswith("[[")):
+        raw = "{{" + raw
+    if not (raw.endswith("}}") or raw.endswith("]]")):
+        raw = raw + "}}"
+    # Drop dangling unclosed trailing tags (e.g. ...{{participar)
+    raw = re.sub(r"\{\{[^{}]*$", "", raw)
+    raw = re.sub(r"\[\[[^\[\]]*$", "", raw)
+    return raw
 
 
 def resolve_slot(slot: dict[str, Any], context: dict[str, Any]) -> str:
     source = str(slot.get("source") or "").strip()
     if source == "literal":
         raw = str(slot.get("value") or "")
-        return interpolate_email_template(raw, context)
+        # Drop dangling unclosed tags from truncated admin inputs.
+        raw = re.sub(r"\{\{[^{}]*$", "", raw)
+        raw = re.sub(r"\[\[[^\[\]]*$", "", raw)
+        rendered = interpolate_email_template(raw, context)
+        if rendered.strip():
+            return rendered
+        # camp13 slot 4 style: [[error.*]][[api]][[provider]] can collapse to "" when
+        # those fields are blank even though emergency.summary is present.
+        if re.search(r"\{\{|\[\[", raw):
+            return _salvage_empty_placeholder_literal(context)
+        return rendered
     if source.startswith("expression:"):
         return source.removeprefix("expression:")
+    # Admin used to save `{{a}}|{{b}}` as one source path via greedy regex — recover.
+    if _is_corrupted_multi_mustache_source(source):
+        rendered = interpolate_email_template(
+            _rebuild_template_from_corrupted_source(source), context
+        )
+        if rendered.strip():
+            return rendered
+        return _salvage_empty_placeholder_literal(context)
     return _get_nested(context, _normalize_slot_source(source))
 
 
@@ -214,10 +269,11 @@ def interpolate_email_template(text: str, context: dict[str, Any]) -> str:
         return text
 
     def replacer(match: re.Match[str]) -> str:
-        raw = match.group(1).strip()
+        raw = (match.group(1) or match.group(2) or "").strip()
         if raw == "otp.digit_boxes":
             return render_otp_digit_boxes_html(context)
         inner = _expand_email_placeholder(raw)
         return _get_nested(context, inner)
 
-    return re.sub(r"\{\{([^}]+)\}\}", replacer, text)
+    # Support both {{path}} and mistaken [[path]] from the admin UI.
+    return re.sub(r"\{\{([^}]+)\}\}|\[\[([^\]]+)\]\]", replacer, text)

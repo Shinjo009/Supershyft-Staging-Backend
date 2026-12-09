@@ -1773,7 +1773,9 @@ async def test_book_bio_ai_applies_defaults_assigns_assistants_and_notifies(
     )
     from tests.helpers.employee_departments import seed_employee_departments
 
-    await seed_employee_departments(test_db_session, employee_id=940110, departments=["ops"], commit=False)
+    await seed_employee_departments(
+        test_db_session, employee_id=940110, departments=["ops", "ops_camp_crew"], commit=False
+    )
     await _seed_book_finalize_platform_defaults(test_db_session)
 
     u = User(

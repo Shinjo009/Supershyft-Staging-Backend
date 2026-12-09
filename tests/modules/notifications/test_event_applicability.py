@@ -106,6 +106,34 @@ def test_platform_emergency_events_not_on_engagement_wizard():
         }
     )
     assert not engagement_notification_applicable("system.emergency", profile)
-    assert not engagement_notification_applicable("system.auto_booking_failed", profile)
     assert not show_on_engagement_wizard("system.emergency")
-    assert not show_on_engagement_wizard("system.auto_booking_failed")
+
+
+def test_auto_booking_failed_on_engagement_wizard_when_home_auto_on():
+    home_auto = profile_from_mapping(
+        {
+            "engagement_kind": "blood_test",
+            "blood_collection_type": "home_collection",
+            "auto_booking": True,
+        }
+    )
+    assert engagement_notification_applicable("system.auto_booking_failed", home_auto)
+    assert show_on_engagement_wizard("system.auto_booking_failed")
+
+    camp = profile_from_mapping(
+        {
+            "engagement_kind": "blood_test",
+            "blood_collection_type": "camp_collection",
+            "auto_booking": False,
+        }
+    )
+    assert not engagement_notification_applicable("system.auto_booking_failed", camp)
+
+    home_off = profile_from_mapping(
+        {
+            "engagement_kind": "blood_test",
+            "blood_collection_type": "home_collection",
+            "auto_booking": False,
+        }
+    )
+    assert not engagement_notification_applicable("system.auto_booking_failed", home_off)

@@ -16,6 +16,66 @@ from modules.notifications.template_variables import (
 from modules.notifications.whatsapp_template_builder import build_whatsapp_send_payload
 
 
+def test_sanitize_whatsapp_template_param_strips_newlines_and_tabs():
+    from modules.notifications.whatsapp_template_builder import sanitize_whatsapp_template_param
+
+    raw = (
+        "Client error '401 Unauthorized' for url 'https://example.com/x'\n"
+        "For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/401"
+    )
+    cleaned = sanitize_whatsapp_template_param(raw)
+    assert "\n" not in cleaned
+    assert "\t" not in cleaned
+    assert "401 Unauthorized" in cleaned
+    assert "     " not in cleaned
+
+
+@pytest.mark.asyncio
+async def test_build_whatsapp_send_payload_sanitizes_newline_body_params():
+    """Meta #132018: newlines in body params make queued messages fail delivery."""
+    client = MagicMock()
+    client.fetch_message_template = AsyncMock(
+        return_value={
+            "data": [
+                {
+                    "name": "camp13",
+                    "language": "en",
+                    "components": [{"type": "BODY", "text": "{{1}} {{2}} {{3}}"}],
+                }
+            ]
+        }
+    )
+    svc = NotificationService(
+        service_key="system-auto-booking-failed-whatsapp",
+        display_name="Auto booking failed",
+        channel="whatsapp",
+        template_name="camp13",
+        template_variables={
+            "slots": [
+                {"index": 1, "source": "staff.name"},
+                {"index": 2, "source": "emergency.title"},
+                {"index": 3, "source": "emergency.summary"},
+            ]
+        },
+    )
+    member = {
+        "first_name": "Harshili",
+        "last_name": "",
+        "emergency": {
+            "title": "Auto booking failed",
+            "summary": "Client error '401'\nFor more information check: https://x",
+        },
+    }
+
+    _, components, _ = await build_whatsapp_send_payload(client, svc, member=member)
+    body = next(c for c in components if c.get("type") == "body")
+    texts = [p["text"] for p in body["parameters"]]
+    assert texts[0] == "Harshili"
+    assert texts[1] == "Auto booking failed"
+    assert "\n" not in texts[2]
+    assert "401" in texts[2]
+
+
 def test_resolve_slots_otp():
     context = {"otp": {"otp": "654321"}, "user": {"first_name": "A"}}
     tv = {"slots": [{"index": 1, "source": "otp.otp"}]}
@@ -65,6 +125,207 @@ def test_resolve_slots_literal_mustache_interpolates():
         ]
     }
     assert resolve_slots(tv, context) == ["Hello Pratheek", "Pratheek"]
+
+
+def test_resolve_slots_auto_booking_failed_camp13_shape():
+    """camp13 / system.auto_booking_failed: emergency slot + [[ ]] literals must resolve."""
+    from modules.notifications.context_builder import (
+        attach_event_template_context,
+        build_member_context,
+        extract_event_template_context,
+    )
+
+    emit_context = {
+        "emergency": {
+            "title": "Auto booking failed",
+            "summary": "Provider booking failed",
+            "occurred_at": "2026-12-09 13:49 IST",
+        },
+        "error": {
+            "error_message": "401 Unauthorized",
+            "api_path": "/createBooking",
+        },
+        "provider": {"name": "healthians"},
+        "participant_details": {
+            "name": "Ada Lovelace",
+            "phone": "919999999999",
+            "email": "ada@example.com",
+        },
+    }
+    member = {
+        "first_name": "Ketan",
+        "last_name": "Kedar",
+        "phone": "919769422110",
+        "email": "ops@example.com",
+        "participant_details": emit_context["participant_details"],
+    }
+    attach_event_template_context(member, extract_event_template_context(emit_context))
+    context = build_member_context(member)
+
+    tv = {
+        "slots": [
+            {"index": 1, "source": "staff.name"},
+            {"index": 2, "source": "emergency.title"},
+            {"index": 3, "source": "emergency.summary"},
+            {
+                "index": 4,
+                "source": "literal",
+                "value": "[[error.error_message]][[error.api_path]][[provider.name]]",
+            },
+            {
+                "index": 5,
+                "source": "literal",
+                "value": "{{participant.name}}{{participant.phone}}{{participant.email}}",
+            },
+            {"index": 6, "source": "emergency.occurred_at"},
+        ]
+    }
+    slots = resolve_slots(tv, context)
+    assert slots[0] == "Ketan Kedar"
+    assert slots[1] == "Auto booking failed"
+    assert slots[2] == "Provider booking failed"
+    assert slots[3] == "401 Unauthorized/createBookinghealthians"
+    assert slots[4].startswith("Ada Lovelace")
+    assert "ada@example.com" in slots[4]
+    assert slots[5] == "2026-12-09 13:49 IST"
+
+
+def test_normalize_bracket_slot_source():
+    context = {"emergency": {"title": "Auto booking failed"}}
+    tv = {"slots": [{"index": 1, "source": "[[emergency.title]]"}]}
+    assert resolve_slots(tv, context) == ["Auto booking failed"]
+
+
+def test_resolve_corrupted_multi_mustache_source_as_literal():
+    """Admin greedy regex saved {{a}}|{{b}} as one source path — must still interpolate."""
+    context = {
+        "error": {"error_message": "401 Unauthorized", "api_path": "/createBooking_v3"},
+        "provider": {"name": "healthians"},
+        "participant": {
+            "name": "Ada Lovelace",
+            "phone": "9999999999",
+            "email": "ada@example.com",
+        },
+    }
+    tv = {
+        "slots": [
+            {
+                "index": 4,
+                "source": "error.error_message}}|{{error.api_path}}|{{provider.name",
+            },
+            {
+                "index": 5,
+                "source": "participant.name}}{{participant.phone}}{{participant.email",
+            },
+        ]
+    }
+    assert resolve_slots(tv, context) == [
+        "401 Unauthorized|/createBooking_v3|healthians",
+        "Ada Lovelace9999999999ada@example.com",
+    ]
+
+
+def test_resolve_participant_literal_with_truncated_trailing_tag():
+    context = {
+        "participant": {
+            "name": "Ada Lovelace",
+            "phone": "9999999999",
+            "email": "ada@example.com",
+        }
+    }
+    tv = {
+        "slots": [
+            {
+                "index": 5,
+                "source": "literal",
+                "value": "{{participant.name}}{{participant.phone}}{{participant.email}}{{participar",
+            }
+        ]
+    }
+    assert resolve_slots(tv, context) == ["Ada Lovelace9999999999ada@example.com"]
+
+
+def test_camp13_ops_member_uses_emit_participant_not_staff():
+    from modules.notifications.context_builder import (
+        attach_event_template_context,
+        build_member_context,
+        extract_event_template_context,
+    )
+
+    emit = {
+        "participant": {
+            "name": "Booking User",
+            "phone": "919999999999",
+            "email": "booker@example.com",
+        },
+        "participant_details": {
+            "name": "Booking User",
+            "phone": "919999999999",
+            "email": "booker@example.com",
+        },
+        "error": {"error_message": "401", "api_path": ""},
+        "provider": {"name": "healthians"},
+        "emergency": {"title": "Auto booking failed", "summary": "401"},
+    }
+    # Ops recipient member (staff), not the booked participant.
+    member = {"first_name": "Pratheek", "last_name": "Bedre", "phone": "918762830757"}
+    attach_event_template_context(member, extract_event_template_context(emit))
+    member["participant_details"] = emit["participant_details"]
+    ctx = build_member_context(member)
+    assert ctx["staff"]["name"] == "Pratheek Bedre"
+    assert ctx["participant"]["name"] == "Booking User"
+    tv = {
+        "slots": [
+            {
+                "index": 5,
+                "source": "participant.name}}{{participant.phone}}{{participant.email",
+            }
+        ]
+    }
+    slot = resolve_slots(tv, ctx)[0]
+    assert "Booking User" in slot
+    assert "booker@example.com" in slot
+    assert "Pratheek" not in slot
+
+
+def test_camp13_slot4_salvages_when_error_provider_blank():
+    """Prod failure: slot 4 [[error.*]][[api]][[provider]] was empty while summary existed."""
+    from modules.notifications.context_builder import (
+        attach_event_template_context,
+        build_member_context,
+        extract_event_template_context,
+    )
+
+    member = {"first_name": "Ketan", "last_name": "Kedar"}
+    attach_event_template_context(
+        member,
+        extract_event_template_context(
+            {
+                "emergency": {
+                    "title": "Auto booking failed",
+                    "summary": "Healthians create returned 401",
+                    "source": "bookings.auto_booking",
+                    "occurred_at": "t",
+                },
+                "error": {"error_message": "", "api_path": ""},
+                "provider": {"name": ""},
+            }
+        ),
+    )
+    context = build_member_context(member)
+    tv = {
+        "slots": [
+            {
+                "index": 4,
+                "source": "literal",
+                "value": "[[error.error_message]][[error.api_path]][[provider.name]]",
+            }
+        ]
+    }
+    # Enrichment copies emergency.summary into error.error_message before resolve.
+    assert resolve_slots(tv, context) == [
+        "Healthians create returned 401bookings.auto_booking"
+    ]
 
 
 def test_legacy_csv_otp():

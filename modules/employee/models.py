@@ -29,6 +29,8 @@ class EmployeeDepartmentName(str, enum.Enum):
     tech = "tech"
     design = "design"
     ops = "ops"
+    ops_camp_crew = "ops_camp_crew"
+    expert_camp_crew = "expert_camp_crew"
 
 
 _employee_role = SAEnum(

@@ -46,6 +46,8 @@ class DispatchRequest(BaseModel):
     session_details_by_user_id: dict[int, SessionDetails] | None = None
     consultation: dict | None = None
     external_link: str | None = None
+    # Blocks from emit context (emergency/error/provider/booking/engagement) for templates.
+    event_template_context: dict | None = None
 
     @model_validator(mode="after")
     def sanitize_participant_details(self) -> "DispatchRequest":

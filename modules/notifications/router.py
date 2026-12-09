@@ -216,6 +216,21 @@ async def list_services(
     )
 
 
+@router.get("/services/{notification_service_id}")
+async def get_service(
+    notification_service_id: int,
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+    svc: NotificationsService = Depends(get_notifications_service),
+):
+    _ = employee
+    service = await svc.get_service(
+        db, notification_service_id=notification_service_id
+    )
+    can_delete = await svc.service_can_delete(db, service_key=service.service_key)
+    return success_response(_service_dict(service, can_delete=can_delete))
+
+
 @router.post("/services", status_code=201)
 async def create_service(
     payload: NotificationServiceCreate,

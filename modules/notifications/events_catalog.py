@@ -382,7 +382,7 @@ EVENTS: tuple[EventDefinition, ...] = (
             "emergency",
         ),
         default_recipients=("departments.ops", "assistants"),
-        trigger_notes="Provider booking failed after payment or during auto booking",
+        trigger_notes="Provider booking failed after payment or during auto booking; engagement setup when home collection + auto booking on",
         trigger_kind="internal",
     ),
     EventDefinition(

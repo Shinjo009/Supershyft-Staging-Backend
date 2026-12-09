@@ -50,15 +50,33 @@ def _error_detail_from_node(node: dict[str, Any]) -> str | None:
         for item in errors:
             if not isinstance(item, dict):
                 continue
-            title = (
-                item.get("title")
-                or item.get("message")
-                or item.get("error_data", {}).get("details")
+            error_data = item.get("error_data")
+            details = (
+                error_data.get("details")
+                if isinstance(error_data, dict)
+                else None
             )
+            title = item.get("title") or item.get("message") or details
             if title:
                 parts.append(str(title).strip())
         if parts:
             return "; ".join(parts)
+
+    # WhatAPI failed-queue payloads nest Meta errors under response.error
+    err = node.get("error")
+    if isinstance(err, dict):
+        error_data = err.get("error_data")
+        details = error_data.get("details") if isinstance(error_data, dict) else None
+        title = details or err.get("message") or err.get("title")
+        if title:
+            return str(title).strip()
+
+    response = node.get("response")
+    if isinstance(response, dict):
+        nested = _error_detail_from_node(response)
+        if nested:
+            return nested
+
     for key in ("error_message", "reason", "detail", "title"):
         val = node.get(key)
         if isinstance(val, str) and val.strip():
@@ -164,6 +182,7 @@ def _extract_whatapi_queue_events(obj: Any) -> list[WebhookStatusEvent]:
         node: Any,
         meta_queue_id: str | None = None,
         meta_wamid: str | None = None,
+        parent: dict[str, Any] | None = None,
     ) -> None:
         if isinstance(node, dict):
             queue_id = node.get("queue_id") or node.get("queueId")
@@ -180,11 +199,14 @@ def _extract_whatapi_queue_events(obj: Any) -> list[WebhookStatusEvent]:
             if isinstance(meta_queue_id, str) and meta_queue_id:
                 if isinstance(status_raw, str) and _normalize_status(status_raw):
                     if "statuses" not in node:
+                        detail = _error_detail_from_node(node)
+                        if not detail and parent is not None:
+                            detail = _error_detail_from_node(parent)
                         record(
                             meta_queue_id,
                             status_raw,
-                            _error_detail_from_node(node),
-                            node,
+                            detail,
+                            parent or node,
                             wamid=meta_wamid,
                         )
 
@@ -205,10 +227,10 @@ def _extract_whatapi_queue_events(obj: Any) -> list[WebhookStatusEvent]:
                     )
 
             for value in node.values():
-                visit(value, meta_queue_id, meta_wamid)
+                visit(value, meta_queue_id, meta_wamid, parent=node)
         elif isinstance(node, list):
             for item in node:
-                visit(item, meta_queue_id, meta_wamid)
+                visit(item, meta_queue_id, meta_wamid, parent=parent)
 
     visit(obj)
     return found

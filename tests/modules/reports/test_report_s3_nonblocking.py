@@ -579,6 +579,12 @@ def regen_env(monkeypatch, register_env):
         "modules.bioai_report.pdf_registration.lookup_original_bio_ai_assessment_date",
         AsyncMock(return_value=None),
     )
+    # These tests pass db=None; the pre-regenerate key clear (H1) issues SQL on
+    # the caller's session, so stub it here (covered in test_bioai_regenerate_key_clear).
+    monkeypatch.setattr(
+        "modules.bioai_report.pdf_registration._clear_bioai_s3_key_before_regenerate",
+        AsyncMock(return_value=None),
+    )
 
 
 class _RegenClient:

@@ -172,6 +172,7 @@ async def _dispatch_member(
         consultation=None,
         event_code=None,
         dedup_metadata=None,
+        event_template_context=None,
     )
     await service.dispatch(MagicMock(), payload=payload)
     return captured["members"][0]

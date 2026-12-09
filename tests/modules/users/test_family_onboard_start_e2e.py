@@ -8,6 +8,7 @@ from sqlalchemy import text
 from tests.modules.users.family_onboard_helpers import (
     engagement_status_is,
     family_onboard_start_payload,
+    seed_family_onboard_b2c_onboarding_settings,
     seed_family_onboard_platform_defaults,
     seed_primary_user,
     seed_subprofile_user,
@@ -91,6 +92,82 @@ async def test_family_onboard_start_creates_unpaid_enrollments(
         )
     ).scalar()
     assert int(instance_count or 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_family_onboard_start_persists_address_on_user_engagement_and_participant(
+    async_client,
+    test_db_session,
+):
+    await seed_family_onboard_b2c_onboarding_settings(test_db_session, auto_booking=False)
+
+    payload = family_onboard_start_payload(
+        booker_phone="9000100201",
+        member_phone="9000100202",
+    )
+    payload["members"][0]["address"] = "221B Baker Street"
+    payload["members"][0]["pincode"] = "411001"
+    payload["members"][0]["city"] = "Pune"
+    payload["members"][0]["state"] = "MH"
+    payload["members"][0]["country"] = "IN"
+
+    response = await async_client.post("/users/public/family-onboard", json=payload)
+    assert response.status_code == 200
+    data = response.json()["data"]
+    member = data["members"][0]
+
+    user_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT address, pin_code, city, state, country FROM users WHERE user_id = :uid"
+            ),
+            {"uid": member["user_id"]},
+        )
+    ).first()
+    assert user_row.address == "221B Baker Street"
+    assert user_row.pin_code == "411001"
+    assert user_row.city == "Pune"
+    assert user_row.state == "MH"
+    assert user_row.country == "IN"
+
+    engagement_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT address, pincode, city, state, country, organization_id "
+                "FROM engagements WHERE engagement_id = :eid"
+            ),
+            {"eid": member["engagement_id"]},
+        )
+    ).first()
+    assert engagement_row.organization_id is None
+    assert engagement_row.address is None
+    assert engagement_row.pincode is None
+    assert engagement_row.city == "Pune"
+
+    participant_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT address, pincode, city, state, country FROM engagement_participants "
+                "WHERE engagement_participant_id = :epid"
+            ),
+            {"epid": member["engagement_participant_id"]},
+        )
+    ).first()
+    assert participant_row.address == "221B Baker Street"
+    assert participant_row.pincode == "411001"
+    assert participant_row.city == "Pune"
+    assert participant_row.state == "MH"
+    assert participant_row.country == "IN"
+
+    address_count = (
+        await test_db_session.execute(
+            text(
+                "SELECT COUNT(*) AS c FROM user_addresses WHERE user_id = :uid AND is_default = true"
+            ),
+            {"uid": member["user_id"]},
+        )
+    ).scalar()
+    assert int(address_count or 0) == 1
 
 
 @pytest.mark.asyncio
@@ -457,6 +534,7 @@ async def test_family_onboard_start_rejects_booker_email_owned_by_other_user(
     )
     assert response.status_code == 409
     assert response.json().get("error_code") == "CONFLICT"
+    assert "****1071" in response.json()["message"]
 
     after_count = (
         await test_db_session.execute(text("SELECT COUNT(*) FROM engagement_participants"))
@@ -472,7 +550,7 @@ async def test_family_onboard_start_rejects_booker_email_owned_by_other_user(
 
 
 @pytest.mark.asyncio
-async def test_family_onboard_start_booker_reclaims_email_from_own_sub(
+async def test_family_onboard_start_rejects_booker_email_on_own_sub(
     async_client, test_db_session
 ):
     await seed_family_onboard_platform_defaults(test_db_session)
@@ -498,23 +576,23 @@ async def test_family_onboard_start_booker_reclaims_email_from_own_sub(
             member_phone="9000101082",
         ),
     )
-    assert response.status_code == 200
-    assert response.json()["data"]["booker_user_id"] == 91080
+    assert response.status_code == 409
+    assert response.json().get("error_code") == "CONFLICT"
+    assert "****1081" in response.json()["message"]
 
     booker_row = (
         await test_db_session.execute(
             text("SELECT email FROM users WHERE user_id = 91080"),
         )
     ).first()
-    assert booker_row.email == "reclaim.target@example.com"
+    assert booker_row.email == "parent.reclaim@example.com"
 
     sub_row = (
         await test_db_session.execute(
             text("SELECT email FROM users WHERE user_id = 91081"),
         )
     ).first()
-    assert sub_row.email.startswith("reclaim.target+")
-    assert sub_row.email.endswith("@example.com")
+    assert sub_row.email == "reclaim.target@example.com"
 
 
 @pytest.mark.asyncio
