@@ -49,6 +49,7 @@ def _salvage_empty_placeholder_literal(context: dict[str, Any]) -> str:
         "emergency.summary",
         "provider.name",
         "booking.provider",
+        "participant.name",
         "emergency.title",
     ):
         value = _get_nested(context, path)
@@ -57,10 +58,32 @@ def _salvage_empty_placeholder_literal(context: dict[str, Any]) -> str:
     return "none"
 
 
+def _is_corrupted_multi_mustache_source(source: str) -> bool:
+    """Detect greedy-admin saves like `a}}|{{b}}|{{c` stored as source instead of literal."""
+    if source in ("", "literal") or source.startswith("expression:"):
+        return False
+    return "{{" in source or "}}" in source or "[[" in source or "]]" in source
+
+
+def _rebuild_template_from_corrupted_source(source: str) -> str:
+    raw = source.strip()
+    if not (raw.startswith("{{") or raw.startswith("[[")):
+        raw = "{{" + raw
+    if not (raw.endswith("}}") or raw.endswith("]]")):
+        raw = raw + "}}"
+    # Drop dangling unclosed trailing tags (e.g. ...{{participar)
+    raw = re.sub(r"\{\{[^{}]*$", "", raw)
+    raw = re.sub(r"\[\[[^\[\]]*$", "", raw)
+    return raw
+
+
 def resolve_slot(slot: dict[str, Any], context: dict[str, Any]) -> str:
     source = str(slot.get("source") or "").strip()
     if source == "literal":
         raw = str(slot.get("value") or "")
+        # Drop dangling unclosed tags from truncated admin inputs.
+        raw = re.sub(r"\{\{[^{}]*$", "", raw)
+        raw = re.sub(r"\[\[[^\[\]]*$", "", raw)
         rendered = interpolate_email_template(raw, context)
         if rendered.strip():
             return rendered
@@ -71,6 +94,14 @@ def resolve_slot(slot: dict[str, Any], context: dict[str, Any]) -> str:
         return rendered
     if source.startswith("expression:"):
         return source.removeprefix("expression:")
+    # Admin used to save `{{a}}|{{b}}` as one source path via greedy regex — recover.
+    if _is_corrupted_multi_mustache_source(source):
+        rendered = interpolate_email_template(
+            _rebuild_template_from_corrupted_source(source), context
+        )
+        if rendered.strip():
+            return rendered
+        return _salvage_empty_placeholder_literal(context)
     return _get_nested(context, _normalize_slot_source(source))
 
 

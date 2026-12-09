@@ -117,6 +117,7 @@ EVENT_TEMPLATE_CONTEXT_KEYS = (
     "provider",
     "booking",
     "engagement",
+    "participant",
 )
 
 
@@ -279,6 +280,19 @@ def build_member_context(
         block = member.get(key)
         if isinstance(block, dict) and block:
             context[key] = {k: v for k, v in block.items() if v is not None}
+
+    # Prefer emit-time participant over staff fallback when PD is empty (ops recipients).
+    emit_participant = member.get("participant")
+    if isinstance(emit_participant, dict) and emit_participant:
+        emit_name = str(emit_participant.get("name") or "").strip()
+        emit_phone = str(emit_participant.get("phone") or "").strip()
+        emit_email = str(emit_participant.get("email") or "").strip()
+        if emit_name or emit_phone or emit_email:
+            merged = dict(context.get("participant") or {})
+            for key, value in emit_participant.items():
+                if value is not None and str(value).strip():
+                    merged[key] = value
+            context["participant"] = merged
 
     _enrich_event_template_blocks(context)
 
