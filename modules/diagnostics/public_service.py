@@ -59,25 +59,6 @@ def _pincode_provider_targets(provider: str | None) -> list[str]:
     return list(_PINCODE_PUBLIC_PROVIDERS)
 
 
-def _normalize_pincode(pincode: str) -> str:
-    return pincode.strip()
-
-
-def _require_geocoded_pincode_matches(
-    *,
-    user_pincode: str,
-    geocoded_pincode: str | None,
-) -> None:
-    user = _normalize_pincode(user_pincode)
-    geocoded = (geocoded_pincode or "").strip()
-    if not geocoded or geocoded != user:
-        raise AppError(
-            status_code=422,
-            error_code="LOCATION_NOT_RESOLVED",
-            message="Could not resolve exact location for this address and pincode",
-        )
-
-
 async def _resolve_coordinates(
     db: AsyncSession,
     *,
@@ -99,10 +80,6 @@ async def _resolve_coordinates(
             latitude=latitude,
             longitude=longitude,
             primary=primary,
-        )
-        _require_geocoded_pincode_matches(
-            user_pincode=pincode,
-            geocoded_pincode=location.get("geocoded_pincode"),
         )
         lat = location.get("latitude")
         lng = location.get("longitude")

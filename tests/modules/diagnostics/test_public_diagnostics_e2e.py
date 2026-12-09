@@ -125,7 +125,7 @@ async def test_public_serviceability_all_providers(async_client):
 
 
 @pytest.mark.asyncio
-async def test_public_serviceability_rejects_geocoded_pincode_mismatch(async_client):
+async def test_public_serviceability_allows_geocoded_pincode_mismatch(async_client):
     mock_check = AsyncMock(
         return_value={"status": True, "message": "ok", "data": {"zone_id": "Z1"}},
     )
@@ -155,14 +155,13 @@ async def test_public_serviceability_rejects_geocoded_pincode_mismatch(async_cli
             },
         )
 
-    assert response.status_code == 422
-    body = response.json()
-    assert body.get("error_code") == "LOCATION_NOT_RESOLVED"
-    mock_check.assert_not_awaited()
+    assert response.status_code == 200
+    assert response.json()["data"]["providers"][0]["serviceable"] is True
+    mock_check.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_public_serviceability_rejects_missing_geocoded_pincode(async_client):
+async def test_public_serviceability_allows_missing_geocoded_pincode(async_client):
     mock_check = AsyncMock(
         return_value={"status": True, "message": "ok", "data": {"zone_id": "Z1"}},
     )
@@ -192,13 +191,13 @@ async def test_public_serviceability_rejects_missing_geocoded_pincode(async_clie
             },
         )
 
-    assert response.status_code == 422
-    assert response.json().get("error_code") == "LOCATION_NOT_RESOLVED"
-    mock_check.assert_not_awaited()
+    assert response.status_code == 200
+    assert response.json()["data"]["providers"][0]["serviceable"] is True
+    mock_check.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_public_serviceability_skips_pincode_gate_when_client_coords(async_client):
+async def test_public_serviceability_uses_client_coords_without_geocoding(async_client):
     mock_enrich = AsyncMock()
     mock_check = AsyncMock(
         return_value={"status": True, "message": "ok", "data": {"zone_id": "Z1"}},
