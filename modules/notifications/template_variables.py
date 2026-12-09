@@ -42,11 +42,33 @@ def _normalize_slot_source(source: str) -> str:
     return trimmed
 
 
+def _salvage_empty_placeholder_literal(context: dict[str, Any]) -> str:
+    """When a placeholder-only literal resolves empty, pick a diagnostic fallback."""
+    for path in (
+        "error.error_message",
+        "emergency.summary",
+        "provider.name",
+        "booking.provider",
+        "emergency.title",
+    ):
+        value = _get_nested(context, path)
+        if value:
+            return value
+    return "n/a"
+
+
 def resolve_slot(slot: dict[str, Any], context: dict[str, Any]) -> str:
     source = str(slot.get("source") or "").strip()
     if source == "literal":
         raw = str(slot.get("value") or "")
-        return interpolate_email_template(raw, context)
+        rendered = interpolate_email_template(raw, context)
+        if rendered.strip():
+            return rendered
+        # camp13 slot 4 style: [[error.*]][[api]][[provider]] can collapse to "" when
+        # those fields are blank even though emergency.summary is present.
+        if re.search(r"\{\{|\[\[", raw):
+            return _salvage_empty_placeholder_literal(context)
+        return rendered
     if source.startswith("expression:"):
         return source.removeprefix("expression:")
     return _get_nested(context, _normalize_slot_source(source))

@@ -190,14 +190,17 @@ async def build_whatsapp_send_payload(
         for index, value in enumerate(slot_values, start=1):
             text = str(value or "").strip()
             if not text:
-                raise AppError(
-                    status_code=400,
-                    error_code="INVALID_INPUT",
-                    message=(
-                        f"WhatsApp template body slot {index} is empty for template "
-                        f"'{canonical_name}' — check service template_variables mapping"
-                    ),
-                )
+                # Meta rejects empty body params; OTP must stay strict, alerts can use n/a.
+                if _is_otp_whatsapp_service(svc):
+                    raise AppError(
+                        status_code=400,
+                        error_code="INVALID_INPUT",
+                        message=(
+                            f"WhatsApp template body slot {index} is empty for template "
+                            f"'{canonical_name}' — check service template_variables mapping"
+                        ),
+                    )
+                text = "n/a"
             body_params.append({"type": "text", "text": text})
         components.append({"type": "body", "parameters": body_params})
 

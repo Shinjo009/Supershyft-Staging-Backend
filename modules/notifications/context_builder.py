@@ -145,6 +145,29 @@ def attach_event_template_context(
             member[key] = dict(block)
 
 
+def _enrich_event_template_blocks(context: dict[str, Any]) -> None:
+    """Fill gaps so camp13-style multi-field literals do not collapse to empty."""
+    emergency = context.get("emergency") if isinstance(context.get("emergency"), dict) else {}
+    booking = context.get("booking") if isinstance(context.get("booking"), dict) else {}
+    error = dict(context["error"]) if isinstance(context.get("error"), dict) else {}
+    provider = dict(context["provider"]) if isinstance(context.get("provider"), dict) else {}
+
+    summary = str(emergency.get("summary") or "").strip()
+    if not str(error.get("error_message") or "").strip() and summary:
+        error["error_message"] = summary
+    if error:
+        context["error"] = error
+
+    if not str(provider.get("name") or "").strip():
+        for candidate in (booking.get("provider"), emergency.get("source")):
+            name = str(candidate or "").strip()
+            if name:
+                provider["name"] = name
+                break
+    if provider:
+        context["provider"] = provider
+
+
 def build_member_context(
     member: dict[str, Any],
     *,
@@ -256,6 +279,8 @@ def build_member_context(
         block = member.get(key)
         if isinstance(block, dict) and block:
             context[key] = {k: v for k, v in block.items() if v is not None}
+
+    _enrich_event_template_blocks(context)
 
     if pd:
         coll_date = str(pd.get("collection_date") or "").strip()

@@ -136,6 +136,46 @@ def test_normalize_bracket_slot_source():
     assert resolve_slots(tv, context) == ["Auto booking failed"]
 
 
+def test_camp13_slot4_salvages_when_error_provider_blank():
+    """Prod failure: slot 4 [[error.*]][[api]][[provider]] was empty while summary existed."""
+    from modules.notifications.context_builder import (
+        attach_event_template_context,
+        build_member_context,
+        extract_event_template_context,
+    )
+
+    member = {"first_name": "Ketan", "last_name": "Kedar"}
+    attach_event_template_context(
+        member,
+        extract_event_template_context(
+            {
+                "emergency": {
+                    "title": "Auto booking failed",
+                    "summary": "Healthians create returned 401",
+                    "source": "bookings.auto_booking",
+                    "occurred_at": "t",
+                },
+                "error": {"error_message": "", "api_path": ""},
+                "provider": {"name": ""},
+            }
+        ),
+    )
+    context = build_member_context(member)
+    tv = {
+        "slots": [
+            {
+                "index": 4,
+                "source": "literal",
+                "value": "[[error.error_message]][[error.api_path]][[provider.name]]",
+            }
+        ]
+    }
+    # Enrichment copies emergency.summary into error.error_message before resolve.
+    assert resolve_slots(tv, context) == [
+        "Healthians create returned 401bookings.auto_booking"
+    ]
+
+
 def test_legacy_csv_otp():
     assert build_legacy_message_csv("otp", ["123456"]) == "otp,123456"
 
