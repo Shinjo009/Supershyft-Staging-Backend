@@ -92,6 +92,7 @@ from modules.diagnostics.schemas import (
     TestGroupUpdate,
     PackageFilterChipAssign,
     PackageFilterChipResponse,
+    PackageGroupMemberResponse,
     ReorderGroupTestsRequest,
     ReorderPackageGroupsRequest,
 )
@@ -348,13 +349,22 @@ class DiagnosticsService:
         text = str(provider).strip()
         return text if text else None
 
-    def _package_group_map(self, members: list[DiagnosticPackage]) -> dict[str, int]:
-        mapping: dict[str, int] = {}
+    def _package_group_map(self, members: list[DiagnosticPackage]) -> dict[str, PackageGroupMemberResponse]:
+        mapping: dict[str, PackageGroupMemberResponse] = {}
         for member in members:
             key = self._provider_enum_key(member.diagnostic_provider)
             if key is None:
                 continue
-            mapping[key] = int(member.diagnostic_package_id)
+            price = float(member.price) if member.price is not None else None
+            original_price = float(member.original_price) if member.original_price is not None else None
+            min_price = float(member.min_price) if member.min_price is not None else None
+            mapping[key] = PackageGroupMemberResponse(
+                package_id=int(member.diagnostic_package_id),
+                price=price,
+                original_price=original_price,
+                min_price=min_price,
+                discount_percent=_discount_percent(price, original_price),
+            )
         return mapping
 
     def _test_group_profile_map(self, members: list[DiagnosticTestGroup]) -> dict[str, int]:

@@ -59,8 +59,12 @@ async def test_public_list_diagnostic_package_groups(async_client, test_db_sessi
     assert response.status_code == 200
     rows = response.json()["data"]
     match = next(row for row in rows if row["diagnostic_package_id"] == healthians.diagnostic_package_id)
-    assert match["package_group"]["healthians"] == healthians.diagnostic_package_id
-    assert match["package_group"]["orange_health"] == orange.diagnostic_package_id
+    hi = match["package_group"]["healthians"]
+    oh = match["package_group"]["orange_health"]
+    assert hi["package_id"] == healthians.diagnostic_package_id
+    assert hi["price"] == 1999.0
+    assert oh["package_id"] == orange.diagnostic_package_id
+    assert oh["price"] == 2499.0
     assert match["price"] == 1999.0
     assert "same_packages" not in match
     assert "unmapped_test_count" not in match

@@ -92,6 +92,8 @@ async def test_member_list_and_admin_groups_contract(async_client, test_db_sessi
     assert ADMIN_GROUPS_REQUIRED_KEYS.issubset(group_sample.keys())
     assert "same_packages" not in group_sample
     assert "unmapped_test_count" not in group_sample
+    for member in (group_sample.get("package_group") or {}).values():
+        assert "package_id" in member
 
     pkg_id = sample["diagnostic_package_id"]
     detail_resp = await async_client.get(f"/diagnostic-packages/{pkg_id}")

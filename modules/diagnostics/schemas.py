@@ -70,6 +70,14 @@ class DiagnosticWarning(BaseModel):
     message: str
 
 
+class PackageGroupMemberResponse(BaseModel):
+    package_id: int
+    price: Optional[float] = None
+    original_price: Optional[float] = None
+    min_price: Optional[float] = None
+    discount_percent: Optional[int] = None
+
+
 class TestGroupPeerResponse(BaseModel):
     group_id: int
     group_name: str
@@ -602,6 +610,6 @@ class DiagnosticPackageListItem(BaseModel):
 class DiagnosticPackageGroupListItem(DiagnosticPackageListItem):
     # Admin groups list only — keep off the public/member slim list contract.
     package_for: Optional[str] = None
-    package_group: dict[str, int] = Field(default_factory=dict)
+    package_group: dict[str, PackageGroupMemberResponse] = Field(default_factory=dict)
     has_unmapped_tests: bool = False
     warnings: list[DiagnosticWarning] = Field(default_factory=list)
