@@ -248,9 +248,10 @@ async def test_family_onboard_confirm_dispatches_gift_notifications(
     assert gift_card_payloads[0]["occasion"] == "diwali"
 
     dispatched_keys = [d["service_key"] for d in capturing.dispatches]
-    assert SENDER_WHATSAPP_KEY in dispatched_keys
+    # WhatsApp gift copy is owned by payments.completed bindings; this path is email-only.
     assert SENDER_EMAIL_KEY in dispatched_keys
-    assert RECEIVER_WHATSAPP_KEY in dispatched_keys
+    assert SENDER_WHATSAPP_KEY not in dispatched_keys
+    assert RECEIVER_WHATSAPP_KEY not in dispatched_keys
     assert RECEIVER_EMAIL_KEY not in dispatched_keys
 
 
