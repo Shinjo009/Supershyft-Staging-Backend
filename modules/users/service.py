@@ -3067,9 +3067,12 @@ class UsersService:
                 )
 
         # Create the primary Metsights record whenever the user has a profile.
+        # Unpaid slots have no assessment instance yet; creating the record here
+        # would assign an assessment before payment, so wait until one exists.
         if (
             profile_id
             and self._metsights_service is not None
+            and assessment_instance is not None
             and not (assessment_instance.metsights_record_id or "").strip()
         ):
             try:
@@ -3131,7 +3134,11 @@ class UsersService:
                 source="public",
             )
 
-        mid = (assessment_instance.metsights_record_id or "").strip() or None
+        mid = (
+            (assessment_instance.metsights_record_id or "").strip() or None
+            if assessment_instance is not None
+            else None
+        )
         return UserOnboardResponse(
             user_id=user.user_id,
             created=created,
@@ -3139,7 +3146,11 @@ class UsersService:
             engagement_id=engagement.engagement_id,
             engagement_code=engagement.engagement_code,
             engagement_participant_id=time_slot.engagement_participant_id,
-            assessment_instance_id=int(assessment_instance.assessment_instance_id),
+            assessment_instance_id=(
+                int(assessment_instance.assessment_instance_id)
+                if assessment_instance is not None
+                else None
+            ),
             metsights_record_id=mid,
         )
 
