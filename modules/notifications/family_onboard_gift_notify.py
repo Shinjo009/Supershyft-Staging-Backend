@@ -105,6 +105,19 @@ def _gift_card_message(booker_message: str | None) -> str:
     return text if text else DEFAULT_GIFT_CARD_MESSAGE
 
 
+def _gift_card_url_cache(db: AsyncSession) -> dict[str, str]:
+    """Request/session-scoped cache so WA + email share one bio-ai gift card."""
+    cache = db.info.get("_family_gift_card_urls")
+    if not isinstance(cache, dict):
+        cache = {}
+        db.info["_family_gift_card_urls"] = cache
+    return cache
+
+
+def _gift_card_cache_key(*, engagement_id: int, recipient_user_id: int) -> str:
+    return f"{int(engagement_id)}:{int(recipient_user_id)}"
+
+
 async def _resolve_receiver_gift_card_url(
     db: AsyncSession,
     *,
@@ -116,8 +129,23 @@ async def _resolve_receiver_gift_card_url(
     discount_code: str | None = None,
     bio_ai_reports_client: BioAiReportsClient | None = None,
 ) -> str:
+    """Resolve gift-card URL for occasion coupons; reuse within the same DB session.
+
+    ``payments.completed`` WhatsApp bindings read ``gift.gift_card_url`` from emit
+    context; family-onboard emails resolve the same URL afterward. Caching on
+    ``db.info`` avoids creating two bio-ai cards for one onboard.
+    """
+    eid = int(engagement_id)
+    recipient_id = int(recipient.user_id)
+    cache = _gift_card_url_cache(db)
+    cache_key = _gift_card_cache_key(engagement_id=eid, recipient_user_id=recipient_id)
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+
     occasion = occasion_for_discount_code(discount_code)
     if occasion is None:
+        cache[cache_key] = GIFT_URL
         return GIFT_URL
 
     client = bio_ai_reports_client or BioAiReportsClient()
@@ -133,8 +161,8 @@ async def _resolve_receiver_gift_card_url(
             db,
             provider="bio_ai_reports",
             api_url=bioreport_gift_card_endpoint(),
-            engagement_id=int(engagement_id),
-            user_id=int(recipient.user_id),
+            engagement_id=eid,
+            user_id=recipient_id,
             request_payload=payload,
             operation=lambda: client.create_gift_card(payload),
             reraise=True,
@@ -145,7 +173,9 @@ async def _resolve_receiver_gift_card_url(
                 error_code="BIO_AI_REPORTS_ERROR",
                 message="bio-ai-reports returned an invalid response",
             )
-        return extract_gift_card_url(response)
+        url = extract_gift_card_url(response)
+        cache[cache_key] = url
+        return url
     except AppError as exc:
         logger.warning(
             "Family onboard gift card URL fallback: booker=%s recipient=%s: %s",
@@ -153,6 +183,7 @@ async def _resolve_receiver_gift_card_url(
             getattr(recipient, "user_id", None),
             exc,
         )
+        cache[cache_key] = GIFT_URL
         return GIFT_URL
     except Exception as exc:
         logger.warning(
@@ -161,6 +192,7 @@ async def _resolve_receiver_gift_card_url(
             getattr(recipient, "user_id", None),
             exc,
         )
+        cache[cache_key] = GIFT_URL
         return GIFT_URL
 
 

@@ -17,6 +17,7 @@ from modules.notifications.family_onboard_gift_notify import (
     SENDER_EMAIL_KEY,
     SENDER_WHATSAPP_KEY,
     _is_booker_plus_alias_email,
+    _resolve_receiver_gift_card_url,
     notify_family_onboard_gift,
     occasion_for_discount_code,
 )
@@ -587,3 +588,62 @@ async def test_notify_dedup_skips_second_send(test_db_session, monkeypatch):
     ).scalar_one()
     assert first_count == 2
     assert second_count == first_count
+
+
+@pytest.mark.asyncio
+async def test_resolve_gift_card_url_reuses_session_cache(test_db_session, monkeypatch):
+    """payments.completed WA + gift email must share one bio-ai card per session."""
+    await _seed_engagement(test_db_session, engagement_id=88401)
+    create_calls: list[dict] = []
+
+    async def _create_gift_card(self, payload):
+        create_calls.append(payload)
+        return {"url": _TEST_CARD_URL, "payload_echo": payload}
+
+    monkeypatch.setattr(BioAiReportsClient, "create_gift_card", _create_gift_card)
+
+    booker = User(
+        user_id=88411,
+        first_name="Adi",
+        last_name="Kumar",
+        phone="9000884111",
+        email="adi411@example.com",
+        is_participant=True,
+        status="active",
+    )
+    recipient = User(
+        user_id=88412,
+        first_name="Akash",
+        last_name="Kumar",
+        phone="9000884112",
+        email="akash411@example.com",
+        is_participant=True,
+        status="active",
+    )
+    test_db_session.add_all([booker, recipient])
+    await test_db_session.commit()
+    booker = await _reload_user(test_db_session, 88411)
+    recipient = await _reload_user(test_db_session, 88412)
+
+    first = await _resolve_receiver_gift_card_url(
+        test_db_session,
+        booker=booker,
+        recipient=recipient,
+        engagement_id=88401,
+        relationship="parent",
+        booker_message="Merry Christmas",
+        discount_code="SUPERCHRISTMAS",
+    )
+    second = await _resolve_receiver_gift_card_url(
+        test_db_session,
+        booker=booker,
+        recipient=recipient,
+        engagement_id=88401,
+        relationship="parent",
+        booker_message="Merry Christmas",
+        discount_code="SUPERCHRISTMAS",
+    )
+    assert first == _TEST_CARD_URL
+    assert second == _TEST_CARD_URL
+    assert len(create_calls) == 1
+    assert create_calls[0]["occasion"] == "christmas"

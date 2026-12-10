@@ -36,8 +36,14 @@ async def _family_gift_participant_details(
     *,
     payer_user_id: int,
     bookings: list[Booking],
+    discount_code: str | None = None,
 ) -> dict[str, str] | None:
-    """Gift-style participant_details for family-onboard sender/receiver WA templates."""
+    """Gift-style participant_details for family-onboard sender/receiver WA templates.
+
+    Header templates bind ``{{gift.gift_card_url}}``. For occasion coupons
+    (SUPERCHRISTMAS / SUPERDIWALI) that must be the bio-ai gift-card URL, not the
+    generic ``https://app.supershyft.com`` fallback.
+    """
     if not bookings:
         return None
 
@@ -76,14 +82,27 @@ async def _family_gift_participant_details(
     from modules.notifications.family_onboard_gift_notify import (
         GIFT_URL,
         _participant_details,
+        _resolve_receiver_gift_card_url,
     )
     from modules.notifications.onboarding_notify import detail_or_hyphen
+
+    gift_url = GIFT_URL
+    if engagement_id is not None:
+        gift_url = await _resolve_receiver_gift_card_url(
+            db,
+            booker=payer,
+            recipient=member_user,
+            engagement_id=int(engagement_id),
+            relationship=relationship,
+            booker_message=booker_message,
+            discount_code=discount_code,
+        )
 
     details = _participant_details(
         booker=payer,
         recipient=member_user,
         relationship=relationship,
-        gift_url=GIFT_URL,
+        gift_url=gift_url,
     )
     if booker_message and str(booker_message).strip():
         details["gift_message"] = detail_or_hyphen(booker_message)
@@ -179,7 +198,10 @@ async def build_payment_completed_emit_context(
         "payment": payment_block,
     }
     gift_details = await _family_gift_participant_details(
-        db, payer_user_id=payer_user_id, bookings=bookings
+        db,
+        payer_user_id=payer_user_id,
+        bookings=bookings,
+        discount_code=discount_code or None,
     )
     if gift_details:
         ctx["participant_details"] = gift_details
