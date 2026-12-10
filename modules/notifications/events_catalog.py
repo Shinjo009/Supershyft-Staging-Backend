@@ -68,8 +68,6 @@ _LEGACY_SERVICE_PREFIX_MAP: dict[str, str] = {
     "phlebo-reassigned": "bookings.blood_test.phlebo_reassigned",
     "phlebo-enroute": "bookings.blood_test.phlebo_enroute",
     "phlebo-delay": "bookings.blood_test.phlebo_delayed",
-    "family-onboard-sender": "family.gift_sent",
-    "family-onboard-receiver": "family.gift_received",
     "notify-admin-contact-query": "support.ticket_created",
     "cpu_above_threshold": "system.cpu_threshold",
 }
@@ -349,24 +347,6 @@ EVENTS: tuple[EventDefinition, ...] = (
         variable_groups=("staff", "user", "support"),
         default_recipients=("user",),
         trigger_notes="Ticket status resolved",
-    ),
-    EventDefinition(
-        code="family.gift_sent",
-        name="Family gift sent (booker)",
-        status="current",
-        variable_groups=("gift", "user", "engagement"),
-        default_recipients=("booker",),
-        trigger_notes="Family onboard confirm payment",
-        legacy_event_code="family-onboard-sender",
-    ),
-    EventDefinition(
-        code="family.gift_received",
-        name="Family gift received (member)",
-        status="current",
-        variable_groups=("gift", "user", "engagement"),
-        default_recipients=("members",),
-        trigger_notes="Family onboard confirm payment",
-        legacy_event_code="family-onboard-receiver",
     ),
     EventDefinition(
         code="system.auto_booking_failed",

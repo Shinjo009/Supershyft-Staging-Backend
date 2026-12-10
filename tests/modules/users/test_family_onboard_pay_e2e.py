@@ -11,19 +11,12 @@ from sqlalchemy import text
 from core.config import settings
 from modules.bioai_report.client import BioAiReportsClient
 from tests.helpers.auth import user_auth_header
-from modules.notifications.family_onboard_gift_notify import (
-    RECEIVER_EMAIL_KEY,
-    RECEIVER_WHATSAPP_KEY,
-    SENDER_EMAIL_KEY,
-    SENDER_WHATSAPP_KEY,
-)
 from modules.discounts.models import DiscountCode
 from tests.modules.users.family_onboard_helpers import (
     ONBOARDING_ALERT_SERVICE_KEY,
     engagement_ids_from_start,
     engagement_status_is,
     family_onboard_start_payload,
-    seed_family_onboard_gift_notification_services,
     seed_family_onboard_onboarding_notification_setup,
     seed_family_onboard_platform_defaults,
     seed_relaxed_engagement_notification_bindings,
@@ -195,14 +188,13 @@ async def test_family_onboard_pay_funnel(async_client, test_db_session, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_family_onboard_confirm_dispatches_gift_notifications(
-    async_client, test_db_session, fastapi_app, monkeypatch
+async def test_family_onboard_superdiwali_confirm_creates_gift_card_for_payments_path(
+    async_client, test_db_session, monkeypatch
 ):
+    """Occasion coupons create a bio-ai card during payment finalize (payments.completed WA)."""
     await seed_family_onboard_platform_defaults(test_db_session)
     await seed_relaxed_engagement_notification_bindings(test_db_session)
-    await seed_family_onboard_gift_notification_services(test_db_session)
     await _seed_superdiwali_discount(test_db_session)
-    capturing = fastapi_app.state.capturing_notifications_service
     gift_card_payloads: list[dict] = []
 
     async def _stub_gift_card(self, payload):
@@ -230,7 +222,6 @@ async def test_family_onboard_confirm_dispatches_gift_notifications(
     assert start_resp.status_code == 200
     start_data = start_resp.json()["data"]
     booker_user_id = start_data["booker_user_id"]
-    engagement_id = start_data["members"][0]["engagement_id"]
 
     previous_bypass = settings.ALLOW_BYPASS_OTP
     settings.ALLOW_BYPASS_OTP = True
@@ -248,7 +239,6 @@ async def test_family_onboard_confirm_dispatches_gift_notifications(
         settings.ALLOW_BYPASS_OTP = previous_bypass
     assert verify_resp.status_code == 200
     order_id = verify_resp.json()["data"]["razorpay_order_id"]
-    capturing.reset_captures()
 
     payment_id = "pay_family_gift_test"
     signature = _razorpay_signature(order_id=order_id, payment_id=payment_id)
@@ -265,13 +255,6 @@ async def test_family_onboard_confirm_dispatches_gift_notifications(
     assert len(gift_card_payloads) == 1
     assert gift_card_payloads[0]["occasion"] == "diwali"
 
-    dispatched_keys = [d["service_key"] for d in capturing.dispatches]
-    # WhatsApp gift copy is owned by payments.completed bindings; this path is email-only.
-    assert SENDER_EMAIL_KEY in dispatched_keys
-    assert SENDER_WHATSAPP_KEY not in dispatched_keys
-    assert RECEIVER_WHATSAPP_KEY not in dispatched_keys
-    assert RECEIVER_EMAIL_KEY not in dispatched_keys
-
 
 @pytest.mark.asyncio
 async def test_family_onboard_superchristmas_payments_completed_uses_bio_gift_card_url(
@@ -283,7 +266,6 @@ async def test_family_onboard_superchristmas_payments_completed_uses_bio_gift_ca
 
     await seed_family_onboard_platform_defaults(test_db_session)
     await seed_relaxed_engagement_notification_bindings(test_db_session)
-    await seed_family_onboard_gift_notification_services(test_db_session)
     await _seed_superchristmas_discount(test_db_session)
 
     gift_card_payloads: list[dict] = []

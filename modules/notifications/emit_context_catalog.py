@@ -41,8 +41,6 @@ _EVENT_USER_CONTEXT_KEYS: dict[str, tuple[str, ...]] = {
     "auth.otp_sent": ("user_id",),
     "users.registered": ("user_id",),
     "users.onboarded": ("user_id", "participant_user_id", "user_ids"),
-    "family.gift_sent": ("booker_user_id", "user_id", "participant_user_id"),
-    "family.gift_received": ("user_id", "participant_user_id"),
     "support.ticket_created": ("user_id", "participant_user_id"),
     "support.ticket_resolved": ("user_id",),
 }

@@ -27,38 +27,6 @@ def engagement_status_is(raw_status: object, label: str) -> bool:
     return s == label
 
 
-async def seed_family_onboard_gift_notification_services(test_db_session: AsyncSession) -> None:
-    """Seed hardcoded family-onboard Diwali gift notification services."""
-    from modules.notifications.family_onboard_gift_notify import (
-        RECEIVER_EMAIL_KEY,
-        RECEIVER_WHATSAPP_KEY,
-        SENDER_EMAIL_KEY,
-        SENDER_WHATSAPP_KEY,
-    )
-    from tests.modules.notifications.service_seed import insert_notification_service
-
-    for key, channel in (
-        (SENDER_WHATSAPP_KEY, "whatsapp"),
-        (SENDER_EMAIL_KEY, "email"),
-        (RECEIVER_WHATSAPP_KEY, "whatsapp"),
-        (RECEIVER_EMAIL_KEY, "email"),
-    ):
-        await insert_notification_service(
-            test_db_session,
-            service_key=key,
-            channel=channel,
-            display_name=key,
-        )
-        await test_db_session.execute(
-            text(
-                "UPDATE notification_services SET require_participant_detail = true "
-                "WHERE service_key = :sk"
-            ),
-            {"sk": key},
-        )
-    await test_db_session.commit()
-
-
 async def seed_family_onboard_onboarding_notification_setup(
     test_db_session: AsyncSession,
     *,
