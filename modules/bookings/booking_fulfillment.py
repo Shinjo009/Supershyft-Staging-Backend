@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import and_, or_, update
@@ -16,6 +16,9 @@ BOOKING_FULFILLMENT_SUCCEEDED = "succeeded"
 BOOKING_FULFILLMENT_FAILED = "failed"
 
 _FULFILLMENT_ERROR_MAX = 2000
+
+# A pending/in_progress claim older than this is treated as abandoned (worker died mid-call).
+FULFILLMENT_IN_FLIGHT_STALE_AFTER = timedelta(minutes=15)
 
 
 def booking_status_for_api(participant: EngagementParticipant) -> str | None:
@@ -95,6 +98,23 @@ def fulfillment_blocks_reschedule(participant: EngagementParticipant) -> bool:
 def fulfillment_in_flight(participant: EngagementParticipant) -> bool:
     """Alias for pending/in_progress checks used by cancel/reschedule guards."""
     return fulfillment_blocks_reschedule(participant)
+
+
+def fulfillment_recently_in_flight(
+    participant: EngagementParticipant,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """In flight and claimed recently enough that a worker may still be calling the lab."""
+    if not fulfillment_in_flight(participant):
+        return False
+    updated_at = getattr(participant, "booking_fulfillment_updated_at", None)
+    if updated_at is None:
+        return True
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    return current - updated_at < FULFILLMENT_IN_FLIGHT_STALE_AFTER
 
 
 async def mark_fulfillment_succeeded_if_booked(

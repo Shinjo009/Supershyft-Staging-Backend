@@ -286,3 +286,23 @@ async def test_console_booking_readiness_package_external_code_missing(async_cli
     )
     assert response.status_code == 200
     assert "PACKAGE_EXTERNAL_CODE_MISSING" in _codes(response.json()["data"])
+
+@pytest.mark.asyncio
+async def test_console_booking_readiness_orange_camp_flagged_unsupported(async_client, test_db_session):
+    """BK-1: camp booking is Healthians-only, so readiness must not report orange camps as ready."""
+    await seed_employee(test_db_session, employee_id=829, role="admin", commit=False)
+    await _seed_camp_engagement(
+        test_db_session,
+        engagement_id=88210,
+        engagement_code="PKG88210",
+        _diag_provider="orange_health",
+        _diag_external_code="ORANGE-1",
+    )
+    await test_db_session.commit()
+
+    response = await async_client.get(
+        "/engagements/88210/console",
+        headers=_auth_header(829),
+    )
+    assert response.status_code == 200
+    assert "PACKAGE_PROVIDER_UNSUPPORTED" in _codes(response.json()["data"])

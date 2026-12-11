@@ -160,3 +160,116 @@ async def test_check_service_availability_sets_engagement_type_when_requested(
         )
     ).scalar_one_or_none()
     assert type_code == "bio_ai"
+
+def test_fulfillment_recently_in_flight_expires_after_stale_window():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from modules.bookings.booking_fulfillment import (
+        BOOKING_FULFILLMENT_IN_PROGRESS,
+        FULFILLMENT_IN_FLIGHT_STALE_AFTER,
+        fulfillment_recently_in_flight,
+    )
+
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+    fresh = SimpleNamespace(
+        booking_fulfillment_status=BOOKING_FULFILLMENT_IN_PROGRESS,
+        booking_fulfillment_updated_at=now - timedelta(minutes=1),
+    )
+    stale = SimpleNamespace(
+        booking_fulfillment_status=BOOKING_FULFILLMENT_IN_PROGRESS,
+        booking_fulfillment_updated_at=now - FULFILLMENT_IN_FLIGHT_STALE_AFTER - timedelta(seconds=1),
+    )
+    done = SimpleNamespace(
+        booking_fulfillment_status=BOOKING_FULFILLMENT_SUCCEEDED,
+        booking_fulfillment_updated_at=now,
+    )
+    assert fulfillment_recently_in_flight(fresh, now=now) is True
+    assert fulfillment_recently_in_flight(stale, now=now) is False
+    assert fulfillment_recently_in_flight(done, now=now) is False
+
+
+@pytest.mark.asyncio
+async def test_replayed_verify_does_not_reset_in_flight_fulfillment(
+    async_client, test_db_session, monkeypatch
+):
+    """BK-2: a second /book/bio-ai with the same payment must not re-queue an in-flight job."""
+    from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_IN_PROGRESS
+
+    monkeypatch.setattr(settings, "NOTIFICATION_DEFER_HTTP_DELIVERY", True)
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "test_razorpay_secret")
+    await _seed_healthians_diagnostic_package(test_db_session)
+    test_db_session.add(
+        User(
+            user_id=950011,
+            age=30,
+            phone="9500110000",
+            status="active",
+            first_name="Replay",
+            last_name="User",
+            gender="male",
+            city="Mumbai",
+            parent_id=None,
+        )
+    )
+    await test_db_session.commit()
+    await _seed_draft_engagement(
+        test_db_session,
+        engagement_id=950111,
+        user_id=950011,
+        booked_by_user_id=950011,
+        locked=True,
+    )
+
+    with patch(
+        "modules.payments.services._create_razorpay_order_sync",
+        side_effect=_mock_razorpay_order,
+    ):
+        pay_resp = await async_client.post(
+            "/book/pay",
+            headers=_auth_header(950011),
+            json={"members": [{"user_id": 950011, "engagement_id": 950111}]},
+        )
+    order_id = pay_resp.json()["data"]["razorpay_order_id"]
+    payment_id = "pay_replay_950011"
+    body = {
+        "razorpay_order_id": order_id,
+        "razorpay_payment_id": payment_id,
+        "razorpay_signature": _razorpay_signature(order_id=order_id, payment_id=payment_id),
+    }
+
+    with patch(
+        "modules.bookings.booking_fulfillment_job.schedule_post_payment_booking_fulfillment",
+        new_callable=AsyncMock,
+    ):
+        first = await async_client.post("/book/bio-ai", headers=_auth_header(950011), json=body)
+    assert first.status_code == 200
+
+    # The background job has claimed the participant and is talking to the lab.
+    await test_db_session.execute(
+        text(
+            "UPDATE engagement_participants SET booking_fulfillment_status = :s, "
+            "booking_fulfillment_updated_at = now() WHERE engagement_id = 950111"
+        ),
+        {"s": BOOKING_FULFILLMENT_IN_PROGRESS},
+    )
+    await test_db_session.commit()
+
+    with patch(
+        "modules.bookings.booking_fulfillment_job.schedule_post_payment_booking_fulfillment",
+        new_callable=AsyncMock,
+    ):
+        replay = await async_client.post("/book/bio-ai", headers=_auth_header(950011), json=body)
+
+    assert replay.status_code == 200
+    assert replay.json()["data"]["members"][0]["booking_status"] == "processing"
+    # Status must stay in_progress: resetting to pending lets the job claim it again.
+    status_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT booking_fulfillment_status FROM engagement_participants "
+                "WHERE engagement_id = 950111"
+            )
+        )
+    ).one()
+    assert status_row.booking_fulfillment_status == BOOKING_FULFILLMENT_IN_PROGRESS

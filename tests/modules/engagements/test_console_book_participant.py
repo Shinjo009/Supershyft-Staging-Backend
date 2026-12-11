@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from core.config import settings
 from modules.assessments.models import AssessmentPackage
@@ -447,6 +447,8 @@ async def test_console_home_collection_book_flow(async_client, test_db_session, 
     participant.longitude = None
     participant.address = None
     participant.pincode = None
+    # BK-3: an earlier auto-booking failed; the manual console booking must clear it.
+    participant.booking_fulfillment_status = "failed"
     blood_row = await get_current_blood_booking(
         test_db_session, engagement_participant_id=96002
     )
@@ -567,6 +569,12 @@ async def test_console_home_collection_book_flow(async_client, test_db_session, 
         with patch(
             "modules.engagements.console.service.healthians_client.create_booking_v3",
             mock_create_booking,
+        ), patch(
+            "modules.engagements.console.service.healthians_client.get_access_token",
+            AsyncMock(return_value="token"),
+        ), patch(
+            "modules.bookings.service.healthians_client.get_access_token",
+            AsyncMock(return_value="token"),
         ):
             book_resp = await async_client.post(f"{base}/book", headers=auth)
 
@@ -586,6 +594,15 @@ async def test_console_home_collection_book_flow(async_client, test_db_session, 
     assert blood_row is not None
     assert blood_row.booking_id == "1715623000"
     assert blood_row.collection_time_slot_id == "STM96002"
+    fulfillment = (
+        await test_db_session.execute(
+            text(
+                "SELECT booking_fulfillment_status FROM engagement_participants "
+                "WHERE engagement_participant_id = 96002"
+            )
+        )
+    ).scalar_one()
+    assert fulfillment == "succeeded"
 
 
 @pytest.mark.asyncio
@@ -1166,3 +1183,140 @@ async def test_console_book_retry_after_soft_fail_creates_healthians_booking(
     )
     assert blood_row.barcode == "BC96008"
     assert blood_row.booking_id == "1715899999"
+
+
+@pytest.mark.asyncio
+async def test_console_camp_book_rejects_non_healthians_package(
+    async_client, test_db_session, monkeypatch
+):
+    """BK-1: camp barcode booking must not send an Orange package to Healthians."""
+    monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum-key")
+    await _seed_minimal_camp_book(
+        test_db_session,
+        engagement_id=7120,
+        engagement_code="CAMP7120",
+        engagement_participant_id=96020,
+        user_id=93120,
+        employee_id=640,
+    )
+    if await test_db_session.get(DiagnosticPackage, 7120) is None:
+        test_db_session.add(
+            DiagnosticPackage(
+                diagnostic_package_id=7120,
+                reference_id="REF7120",
+                package_name="Orange Camp",
+                diagnostic_provider="orange_health",
+                external_package_code="OH-7120",
+                status="active",
+                bookings_count=0,
+            )
+        )
+        await test_db_session.flush()
+    engagement = await test_db_session.get(Engagement, 7120)
+    engagement.diagnostic_package_id = 7120
+    await test_db_session.commit()
+
+    mock_create_booking = AsyncMock()
+    with patch(
+        "modules.engagements.console.service.healthians_client.create_booking_v3",
+        mock_create_booking,
+    ), patch(
+        "modules.engagements.console.service.healthians_client.get_access_token",
+        AsyncMock(return_value="token"),
+    ):
+        response = await async_client.post(
+            "/engagements/7120/console/participants/93120/book",
+            json={"barcode": "BC96020"},
+            headers=_auth_header(640),
+        )
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "CAMP_PROVIDER_UNSUPPORTED"
+    mock_create_booking.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_console_home_collection_book_rejects_while_auto_booking_in_flight(
+    async_client, test_db_session, monkeypatch
+):
+    """BK-3: a console booking while the auto-booking job is mid-flight would book the lab twice."""
+    from datetime import timezone
+
+    monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum-key")
+    await _seed_minimal_camp_book(
+        test_db_session,
+        engagement_id=7121,
+        engagement_code="HOME7121",
+        engagement_participant_id=96021,
+        user_id=93121,
+        employee_id=641,
+    )
+    engagement = await test_db_session.get(Engagement, 7121)
+    engagement.blood_collection_type = BloodCollectionType.home_collection
+    participant = await test_db_session.get(EngagementParticipant, 96021)
+    participant.booking_fulfillment_status = "in_progress"
+    participant.booking_fulfillment_updated_at = datetime.now(timezone.utc)
+    await test_db_session.commit()
+
+    mock_create_booking = AsyncMock()
+    with patch(
+        "modules.engagements.console.service.healthians_client.create_booking_v3",
+        mock_create_booking,
+    ):
+        response = await async_client.post(
+            "/engagements/7121/console/participants/93121/book-home-collection/book",
+            headers=_auth_header(641),
+        )
+
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "BOOKING_IN_PROGRESS"
+    mock_create_booking.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_console_cancel_enforces_org_manager_department_scope(
+    async_client, test_db_session, monkeypatch
+):
+    """BK-7: a department-scoped org manager must not cancel bookings outside their departments."""
+    from types import SimpleNamespace
+
+    from modules.organizations.models import Organization
+
+    await _seed_minimal_camp_book(
+        test_db_session,
+        engagement_id=7122,
+        engagement_code="CAMP7122",
+        engagement_participant_id=96022,
+        user_id=93122,
+        employee_id=642,
+    )
+    if await test_db_session.get(Organization, 7122) is None:
+        test_db_session.add(Organization(organization_id=7122, name="Scoped Org", status="active"))
+        await test_db_session.flush()
+    engagement = await test_db_session.get(Engagement, 7122)
+    engagement.organization_id = 7122
+    participant = await test_db_session.get(EngagementParticipant, 96022)
+    participant.participant_department = "sales"
+    await test_db_session.commit()
+
+    # Admin passes ensure_console_access; the department scope is what we exercise here.
+    monkeypatch.setattr(
+        "modules.employee.access_control.org_manager_contact_id",
+        lambda *, employee=None, partner=None: 642,
+    )
+    monkeypatch.setattr(
+        "modules.engagements.console.service.resolve_org_manager_scope_for_organization",
+        lambda organization, contact_id: SimpleNamespace(
+            participant_department_slugs_for_city=lambda city: {"hr"}
+        ),
+    )
+    mock_cancel = AsyncMock(return_value={"cancelled": True})
+    with patch("modules.bookings.service.cancel_participant_booking_by_provider", mock_cancel):
+        response = await async_client.delete(
+            "/engagements/7122/console/participants/93122/book",
+            params={"remarks": "duplicate"},
+            headers=_auth_header(642),
+        )
+
+    assert response.status_code == 403
+    mock_cancel.assert_not_awaited()

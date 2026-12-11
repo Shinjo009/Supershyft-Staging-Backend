@@ -1678,6 +1678,7 @@ async def verify_and_finalize_engagement_code_payment(
         BOOKING_FULFILLMENT_PENDING,
         BOOKING_FULFILLMENT_SUCCEEDED,
         booking_status_for_api,
+        fulfillment_recently_in_flight,
     )
     from datetime import datetime, timezone
 
@@ -1721,6 +1722,16 @@ async def verify_and_finalize_engagement_code_payment(
                     "message": "Payment already recorded",
                     "booking_id": existing_bid,
                 })
+                continue
+            if fulfillment_recently_in_flight(participant):
+                # Replayed verify: don't reset an in-flight job (would book the lab twice).
+                member_results.append(
+                    _member_verify_response_payload(
+                        user_id=member["user_id"],
+                        engagement_id=member["engagement_id"],
+                        participant=participant,
+                    )
+                )
                 continue
 
             participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
@@ -1876,10 +1887,22 @@ async def verify_and_finalize_draft_bookings(
         from modules.bookings.booking_fulfillment import (
             BOOKING_FULFILLMENT_SUCCEEDED,
             booking_status_for_api,
+            fulfillment_recently_in_flight,
         )
 
         existing_bid = await current_booking_id(db, participant)
         fulfillment = (getattr(participant, "booking_fulfillment_status", None) or "").strip().lower()
+        if bool(participant.paid) and fulfillment_recently_in_flight(participant):
+            # A replayed verify (app retry / double tap) must not reset an in-flight job to
+            # pending: the job would be claimed again and book the lab twice.
+            member_results.append(
+                _member_verify_response_payload(
+                    user_id=user_id,
+                    engagement_id=engagement_id,
+                    participant=participant,
+                )
+            )
+            continue
         if bool(participant.paid) and (
             fulfillment == BOOKING_FULFILLMENT_SUCCEEDED or existing_bid
         ):
@@ -2108,7 +2131,10 @@ async def prepare_auto_partner_booking_for_members(
     members: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Mark auto_booking members as fulfillment pending; return members to schedule in background."""
-    from modules.bookings.booking_fulfillment import BOOKING_FULFILLMENT_PENDING
+    from modules.bookings.booking_fulfillment import (
+        BOOKING_FULFILLMENT_PENDING,
+        fulfillment_recently_in_flight,
+    )
     from datetime import datetime, timezone
 
     auto_members: list[dict[str, Any]] = []
@@ -2135,6 +2161,8 @@ async def prepare_auto_partner_booking_for_members(
             continue
         existing_bid = await current_booking_id(db, participant)
         if existing_bid:
+            continue
+        if fulfillment_recently_in_flight(participant):
             continue
         participant.booking_fulfillment_status = BOOKING_FULFILLMENT_PENDING
         participant.booking_fulfillment_error = None

@@ -168,6 +168,12 @@ def _assessment_instance_to_dict(instance, package) -> dict:
     }
 
 
+
+def _provider_key(raw_provider) -> str:
+    if raw_provider is not None and hasattr(raw_provider, "value"):
+        return str(raw_provider.value).strip().lower()
+    return str(raw_provider or "").strip().lower()
+
 class ConsoleService:
     def __init__(
         self,
@@ -266,8 +272,6 @@ class ConsoleService:
         engagement_id: int,
         user_id: int,
     ) -> EngagementParticipant:
-        from modules.employee.access_control import org_manager_contact_id
-
         await ensure_console_access(db, engagement_id, repository=self._repository, employee=employee, partner=partner)
 
         engagement = await self._repository.get_engagement_by_id(db, engagement_id)
@@ -290,18 +294,36 @@ class ConsoleService:
                 message="Participant is not enrolled in this engagement",
             )
 
-        contact_id = org_manager_contact_id(employee=employee, partner=partner)
-        if contact_id is not None and engagement.organization_id is not None:
-            organization = await db.get(Organization, engagement.organization_id)
-            if organization is not None:
-                scope = resolve_org_manager_scope_for_organization(organization, contact_id)
-                if scope is not None:
-                    ensure_participant_department_access(
-                        scope,
-                        engagement_city=engagement.city,
-                        participant_department=participant.participant_department,
-                    )
+        await self._ensure_participant_department_scope(
+            db, employee=employee, partner=partner, engagement=engagement, participant=participant
+        )
         return participant
+
+    async def _ensure_participant_department_scope(
+        self,
+        db: AsyncSession,
+        *,
+        employee: EmployeeContext | None,
+        partner,
+        engagement: Engagement,
+        participant: EngagementParticipant,
+    ) -> None:
+        """Org managers limited to some departments/cities may only act on those participants."""
+        from modules.employee.access_control import org_manager_contact_id
+
+        contact_id = org_manager_contact_id(employee=employee, partner=partner)
+        if contact_id is None or engagement.organization_id is None:
+            return
+        organization = await db.get(Organization, engagement.organization_id)
+        if organization is None:
+            return
+        scope = resolve_org_manager_scope_for_organization(organization, contact_id)
+        if scope is not None:
+            ensure_participant_department_access(
+                scope,
+                engagement_city=engagement.city,
+                participant_department=participant.participant_department,
+            )
 
     async def _reload_participant(
         self,
@@ -603,17 +625,16 @@ class ConsoleService:
                 provider = str(raw_provider.value).strip().lower()
             else:
                 provider = str(raw_provider or "").strip().lower()
-            if provider not in ("healthians", "orange_health", "redcliffe"):
+            if provider != "healthians":
+                # Matches book_participant: camp barcode booking is Healthians-only.
                 add_issue(
                     "PACKAGE_PROVIDER_UNSUPPORTED",
-                    "The blood test package provider is not supported for booking.",
+                    "Camp booking supports Healthians blood test packages only.",
                 )
             from modules.diagnostics.healthians.deal_ids import is_custom_diagnostic_package
 
             package_code_missing = not (pkg.external_package_code or "").strip()
-            if package_code_missing and not (
-                provider == "orange_health" and is_custom_diagnostic_package(pkg)
-            ):
+            if package_code_missing and not is_custom_diagnostic_package(pkg):
                 if gender_label:
                     add_issue(
                         "PACKAGE_EXTERNAL_CODE_MISSING",
@@ -847,6 +868,17 @@ class ConsoleService:
             user_gender=user.gender,
         )
         provider = (diagnostic_package.diagnostic_provider or "").strip()
+        if _provider_key(diagnostic_package.diagnostic_provider) != "healthians":
+            # Camp (barcode) booking is implemented for Healthians only. Booking anything else here
+            # would create a Healthians booking while cancel/reschedule route to the package's lab.
+            raise AppError(
+                status_code=422,
+                error_code="CAMP_PROVIDER_UNSUPPORTED",
+                message=(
+                    "Camp barcode booking supports Healthians packages only; this camp's blood test "
+                    f"package uses {provider or 'no provider'}."
+                ),
+            )
         from modules.diagnostics.healthians.deal_ids import (
             is_custom_diagnostic_package,
             resolve_healthians_deal_ids,
@@ -1159,6 +1191,9 @@ class ConsoleService:
                 error_code="PARTICIPANT_NOT_FOUND",
                 message="Participant is not enrolled in this engagement",
             )
+        await self._ensure_participant_department_scope(
+            db, employee=employee, partner=partner, engagement=engagement, participant=participant
+        )
 
         result = await cancel_participant_booking_by_provider(
             db,
@@ -1464,6 +1499,9 @@ class ConsoleService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
+        await self._ensure_participant_department_scope(
+            db, employee=employee, partner=partner, engagement=engagement, participant=participant
+        )
         from modules.engagements.blood_bookings_access import current_booking_id, has_active_booking
 
         if for_reschedule:
@@ -1642,6 +1680,9 @@ class ConsoleService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
+        await self._ensure_participant_department_scope(
+            db, employee=employee, partner=partner, engagement=engagement, participant=participant
+        )
 
         if participant.latitude is None or participant.longitude is None or not (participant.pincode or "").strip():
             raise AppError(status_code=422, error_code="MISSING_LOCATION", message="Service availability has not been checked yet")
@@ -1768,6 +1809,9 @@ class ConsoleService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
+        await self._ensure_participant_department_scope(
+            db, employee=employee, partner=partner, engagement=engagement, participant=participant
+        )
 
         from modules.engagements.participant_eligibility import ensure_participant_paid
 
@@ -1874,6 +1918,44 @@ class ConsoleService:
         user_id: int,
         partner_notes: str | None = None,
     ) -> dict:
+        """Book a home collection from the console, then mark fulfillment succeeded.
+
+        Crons (pretest reminders, blood / Bio AI loads, report URL sync) only see participants whose
+        fulfillment is succeeded (or legacy NULL). A manual console booking after a failed
+        auto-booking must clear that ``failed`` state, for every provider.
+        """
+
+        result = await self._book_home_collection_with_provider(
+            db,
+            employee=employee,
+            partner=partner,
+            engagement_id=engagement_id,
+            user_id=user_id,
+            partner_notes=partner_notes,
+        )
+        booking_id = str(result.get("booking_id") or "").strip()
+        if booking_id:
+            from modules.bookings.booking_fulfillment import mark_fulfillment_succeeded_if_booked
+
+            participant = await self._repository.get_participant_for_user_engagement(
+                db, user_id=user_id, engagement_id=engagement_id,
+            )
+            if participant is not None:
+                await mark_fulfillment_succeeded_if_booked(
+                    db, participant=participant, booking_id=booking_id
+                )
+        return result
+
+    async def _book_home_collection_with_provider(
+        self,
+        db: AsyncSession,
+        *,
+        employee: EmployeeContext,
+        partner=None,
+        engagement_id: int,
+        user_id: int,
+        partner_notes: str | None = None,
+    ) -> dict:
         await ensure_console_access(db, engagement_id, repository=self._repository, employee=employee, partner=partner)
 
         engagement = await self._repository.get_engagement_by_id(db, engagement_id)
@@ -1887,11 +1969,15 @@ class ConsoleService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
+        await self._ensure_participant_department_scope(
+            db, employee=employee, partner=partner, engagement=engagement, participant=participant
+        )
 
         from modules.engagements.participant_eligibility import ensure_participant_paid
 
         ensure_participant_paid(participant)
 
+        from modules.bookings.booking_fulfillment import fulfillment_recently_in_flight
         from modules.engagements.blood_bookings_access import (
             current_booking_id,
             get_current_row,
@@ -1899,6 +1985,14 @@ class ConsoleService:
             read_schedule_from_row,
         )
 
+        if fulfillment_recently_in_flight(participant):
+            # The post-payment job is placing this booking with the lab right now; booking again
+            # here would create a duplicate provider booking.
+            raise AppError(
+                status_code=409,
+                error_code="BOOKING_IN_PROGRESS",
+                message="Automatic booking for this participant is still in progress. Refresh in a minute.",
+            )
         if await has_active_booking(db, participant):
             raise AppError(status_code=409, error_code="BOOKING_ALREADY_EXISTS", message="A booking already exists for this participant")
         coll = await get_current_row(db, participant)
@@ -2148,6 +2242,9 @@ class ConsoleService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant is not enrolled in this engagement")
+        await self._ensure_participant_department_scope(
+            db, employee=employee, partner=partner, engagement=engagement, participant=participant
+        )
 
         from modules.engagements.participant_eligibility import ensure_participant_paid
 
