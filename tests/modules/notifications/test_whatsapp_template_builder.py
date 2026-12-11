@@ -599,3 +599,40 @@ async def test_build_whatsapp_send_payload_image_header():
         "type": "image",
         "image": {"link": image_url},
     }
+
+
+@pytest.mark.asyncio
+async def test_build_whatsapp_send_payload_fails_on_empty_slot_instead_of_sending_none():
+    """NOT-4: an empty value used to go out as the literal word "none" ("Hi none, ...")."""
+    from core.exceptions import AppError
+
+    client = MagicMock()
+    client.fetch_message_template = AsyncMock(
+        return_value={
+            "data": [
+                {
+                    "name": "report_ready",
+                    "language": "en",
+                    "components": [{"type": "BODY", "text": "Hi {{1}}, your report: {{2}}"}],
+                }
+            ]
+        }
+    )
+    svc = NotificationService(
+        service_key="report-ready-wa",
+        display_name="Report ready",
+        channel="whatsapp",
+        template_name="report_ready",
+        template_variables={
+            "slots": [
+                {"index": 1, "source": "user.first_name"},
+                {"index": 2, "source": "report.url"},
+            ]
+        },
+    )
+
+    with pytest.raises(AppError) as excinfo:
+        await build_whatsapp_send_payload(client, svc, member={"first_name": "", "last_name": ""})
+
+    assert excinfo.value.error_code == "INVALID_INPUT"
+    assert "is empty" in excinfo.value.message

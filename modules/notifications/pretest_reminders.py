@@ -10,8 +10,14 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from modules.engagements.repository import EngagementsRepository, PretestReminderParticipant
+from modules.engagement_notifications.service_config import extract_service_keys
 from modules.notifications.dedup import should_skip_notification
-from modules.notifications.schemas import DispatchRequest, SessionDetails
+from modules.notifications.reminder_dispatch import (
+    dispatch_reminder,
+    reminder_context,
+    resolve_reminder_bindings,
+)
+from modules.notifications.schemas import SessionDetails
 from modules.notifications.service import NotificationsService
 
 logger = logging.getLogger(__name__)
@@ -64,6 +70,14 @@ def session_details_from_pretest_participant(
     )
 
 
+def _participant_context(participant: PretestReminderParticipant) -> dict[str, Any]:
+    return reminder_context(
+        user_id=participant.user_id,
+        engagement_id=participant.engagement_id,
+        booked_by_user_id=participant.booked_by_user_id,
+    )
+
+
 async def dispatch_pretest_reminders(
     db: AsyncSession,
     *,
@@ -88,7 +102,13 @@ async def dispatch_pretest_reminders(
 
     if dry_run:
         for participant in participants:
-            service_keys = participant.service_keys
+            bindings = await resolve_reminder_bindings(
+                db,
+                event_code=_PRETEST_EVENT,
+                engagement_id=participant.engagement_id,
+                context=_participant_context(participant),
+            )
+            service_keys = [k for b in bindings for k in extract_service_keys(b.notification_services)]
             details.append({
                 "user_id": participant.user_id,
                 "engagement_id": participant.engagement_id,
@@ -109,17 +129,6 @@ async def dispatch_pretest_reminders(
         }
 
     for participant in participants:
-        service_keys = participant.service_keys
-        if not participant.service_configs:
-            skipped += 1
-            details.append({
-                "user_id": participant.user_id,
-                "engagement_id": participant.engagement_id,
-                "action": "skipped",
-                "reason": "no notification keys configured",
-            })
-            continue
-
         session_details = session_details_from_pretest_participant(participant)
         if session_details is None:
             skipped += 1
@@ -131,9 +140,6 @@ async def dispatch_pretest_reminders(
             })
             continue
 
-        dispatched_any = False
-        skipped_all = True
-        failed_any = False
         skip_reason = await should_skip_notification(
             db,
             event_code=_PRETEST_EVENT,
@@ -150,48 +156,45 @@ async def dispatch_pretest_reminders(
             })
             continue
 
-        for cfg in participant.service_configs:
-            sk = cfg.service_key
-            try:
-                skipped_all = False
-                await notifications_service.dispatch(
-                    db,
-                    payload=DispatchRequest(
-                        service_key=sk,
-                        event_code=_PRETEST_EVENT,
-                        user_ids=[participant.user_id],
-                        engagement_id=participant.engagement_id,
-                        session_details=session_details,
-                        external_link=cfg.external_link,
-                    ),
-                    triggered_by_user_id=None,
-                )
+        # Resolve bindings (engagement slots, else platform defaults) and their recipients
+        # instead of sending every slot service to the participant.
+        outcomes = await dispatch_reminder(
+            db,
+            notifications_service=notifications_service,
+            event_code=_PRETEST_EVENT,
+            engagement_id=participant.engagement_id,
+            context=_participant_context(participant),
+            session_details=session_details,
+        )
+        if not outcomes:
+            skipped += 1
+            details.append({
+                "user_id": participant.user_id,
+                "engagement_id": participant.engagement_id,
+                "action": "skipped",
+                "reason": "no notification keys configured",
+            })
+            continue
+
+        dispatched_any = False
+        failed_any = False
+        skipped_all = True
+        for outcome in outcomes:
+            if outcome.action == "sent":
                 dispatched_any = True
+                skipped_all = False
                 notifications_sent += 1
-                details.append({
-                    "user_id": participant.user_id,
-                    "engagement_id": participant.engagement_id,
-                    "service_key": sk,
-                    "action": "sent",
-                    "reason": f"dispatched '{sk}'",
-                })
-            except Exception as exc:
+            elif outcome.action == "failed":
                 failed_any = True
-                reason = _exc_message(exc)
-                details.append({
-                    "user_id": participant.user_id,
-                    "engagement_id": participant.engagement_id,
-                    "service_key": sk,
-                    "action": "failed",
-                    "reason": reason,
-                })
-                logger.warning(
-                    "Pretest reminder dispatch failed: service_key=%s user_id=%s engagement_id=%s: %s",
-                    sk,
-                    participant.user_id,
-                    participant.engagement_id,
-                    reason,
-                )
+                skipped_all = False
+            details.append({
+                "user_id": participant.user_id,
+                "engagement_id": participant.engagement_id,
+                "service_key": outcome.service_key,
+                "recipient_type": outcome.recipient_type,
+                "action": outcome.action,
+                "reason": outcome.reason,
+            })
 
         if dispatched_any:
             sent += 1

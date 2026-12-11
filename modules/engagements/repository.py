@@ -65,6 +65,7 @@ class PretestReminderParticipant:
     engagement_date: date
     slot_start_time: time | None
     blood_collection_cabin: str | None = None
+    booked_by_user_id: int | None = None
 
     @property
     def service_keys(self) -> list[str]:
@@ -1681,6 +1682,7 @@ class EngagementsRepository:
                 curr_pbb.c.collection_date.label("engagement_date"),
                 curr_pbb.c.collection_time.label("slot_start_time"),
                 curr_pbb.c.collection_cabin.label("blood_collection_cabin"),
+                EngagementParticipant.booked_by_user_id,
                 EngagementNotification.notification_services,
             )
             .join(Engagement, Engagement.engagement_id == EngagementParticipant.engagement_id)
@@ -1688,15 +1690,19 @@ class EngagementsRepository:
                 curr_pbb,
                 curr_pbb.c.engagement_participant_id == EngagementParticipant.engagement_participant_id,
             )
-            .join(
+            # Outer join: engagements without their own pretest slot still get the reminder from
+            # platform default bindings (the dispatcher resolves bindings per participant).
+            .outerjoin(
                 EngagementNotification,
-                EngagementNotification.engagement_id == Engagement.engagement_id,
+                and_(
+                    EngagementNotification.engagement_id == Engagement.engagement_id,
+                    EngagementNotification.event_code == "reminders.pretest",
+                ),
             )
             .where(self._scheduled_or_running_engagement_status_filter())
             .where(paid_participant_sql_filter())
             .where(lab_booking_ready_sql_filter())
             .where(curr_pbb.c.collection_date == collection_date)
-            .where(EngagementNotification.event_code == "reminders.pretest")
             .distinct()
             .order_by(
                 EngagementParticipant.engagement_id.asc(),
@@ -1713,7 +1719,7 @@ class EngagementsRepository:
             user_id = int(row.user_id)
             engagement_id = int(row.engagement_id)
             key = (user_id, engagement_id)
-            slot_configs = normalize_notification_services(row.notification_services)
+            slot_configs = normalize_notification_services(row.notification_services or [])
             existing = merged.get(key)
             if existing is None:
                 merged[key] = PretestReminderParticipant(
@@ -1723,6 +1729,9 @@ class EngagementsRepository:
                     engagement_date=row.engagement_date,
                     slot_start_time=row.slot_start_time,
                     blood_collection_cabin=(row.blood_collection_cabin or None),
+                    booked_by_user_id=(
+                        int(row.booked_by_user_id) if row.booked_by_user_id is not None else None
+                    ),
                 )
                 continue
             combined = merge_notification_service_configs(
@@ -1736,6 +1745,7 @@ class EngagementsRepository:
                 engagement_date=existing.engagement_date,
                 slot_start_time=existing.slot_start_time,
                 blood_collection_cabin=existing.blood_collection_cabin,
+                booked_by_user_id=existing.booked_by_user_id,
             )
         return sorted(merged.values(), key=lambda p: (p.engagement_id, p.user_id))
 

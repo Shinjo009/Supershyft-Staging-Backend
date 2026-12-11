@@ -162,3 +162,56 @@ class NotificationBindingsRepository:
         )
         result = await db.execute(q)
         return list(result.scalars().all())
+
+
+def binding_slot_key(row) -> tuple[str, str, str]:
+    """(recipient, channel, condition) — one effective binding per key and event."""
+    return (
+        str(getattr(row, "recipient_type", "") or ""),
+        str(getattr(row, "delivery_channel", None) or "whatsapp").strip().lower(),
+        str(getattr(row, "condition_key", None) or "default"),
+    )
+
+
+
+def merge_bindings_per_slot(rows: list) -> list:
+    """Collapse rows sharing (recipient, channel, condition) into one binding.
+
+    ``list_for_event`` with an engagement type returns global and type-specific rows; both
+    were dispatched, so a service on both went out twice. Services are unioned (de-duplicated),
+    matching how engagement seeding merges the same rows; the first row (type-specific, by the
+    query's ordering) keeps its recipient config and emit condition.
+    """
+    from types import SimpleNamespace
+
+    from modules.engagement_notifications.service_config import (
+        merge_notification_service_configs,
+        normalize_notification_services,
+        serialize_for_db,
+    )
+
+    merged: dict[tuple[str, str, str], object] = {}
+    order: list[tuple[str, str, str]] = []
+    for row in rows:
+        key = binding_slot_key(row)
+        if key not in merged:
+            merged[key] = row
+            order.append(key)
+            continue
+        first = merged[key]
+        services = merge_notification_service_configs(
+            normalize_notification_services(first.notification_services),
+            normalize_notification_services(row.notification_services),
+        )
+        merged[key] = SimpleNamespace(
+            event_code=first.event_code,
+            event_name=first.event_name,
+            recipient_type=first.recipient_type,
+            delivery_channel=first.delivery_channel,
+            condition_key=first.condition_key,
+            engagement_type_id=first.engagement_type_id,
+            recipient_config=first.recipient_config,
+            emit_condition=first.emit_condition,
+            notification_services=serialize_for_db(services),
+        )
+    return [merged[k] for k in order]

@@ -1187,9 +1187,17 @@ class NotificationsService:
                 error_code="CONFLICT",
                 message="Cannot delete a service that is used in notification events.",
             )
-        await self._repo.delete_notifications_for_service_key(
-            db, service_key=svc.service_key
-        )
+        if svc.service_key in await self._repo.list_service_keys_with_notification_logs(db):
+            # Its send logs are the audit trail and the dedup history: deleting them let a
+            # re-created service with the same key send everything again. Keep both and
+            # deactivate the service (inactive services are never dispatched).
+            svc.is_active = False
+            await db.flush()
+            return {
+                "notification_service_id": notification_service_id,
+                "deleted": False,
+                "deactivated": True,
+            }
         deleted = await self._repo.delete_service(
             db, notification_service_id=notification_service_id
         )

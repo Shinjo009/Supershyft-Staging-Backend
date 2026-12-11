@@ -15,7 +15,10 @@ from modules.engagement_notifications.service_config import (
     serialize_for_db,
 )
 from modules.engagements.models import Engagement
-from modules.notifications.bindings_repository import NotificationBindingsRepository
+from modules.notifications.bindings_repository import (
+    NotificationBindingsRepository,
+    merge_bindings_per_slot,
+)
 from modules.notifications.emit_condition import matches_condition
 from modules.notifications.event_applicability import engagement_applicability_for_event
 from modules.notifications.events_catalog import get_event, map_legacy_event_code
@@ -109,10 +112,12 @@ class BindingResolver:
         if engagement_type_id is None and engagement_id is not None:
             engagement_type_id = await self._engagement_type_id(db, engagement_id)
 
-        bindings = await self._bindings.list_for_event(
-            db,
-            event_code=canonical_code,
-            engagement_type_id=engagement_type_id,
+        bindings = merge_bindings_per_slot(
+            await self._bindings.list_for_event(
+                db,
+                event_code=canonical_code,
+                engagement_type_id=engagement_type_id,
+            )
         )
         has_configured_services = any(
             extract_service_keys(row.notification_services) for row in bindings

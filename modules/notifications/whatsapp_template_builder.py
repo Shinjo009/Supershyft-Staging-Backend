@@ -208,18 +208,18 @@ async def build_whatsapp_send_payload(
         for index, value in enumerate(slot_values, start=1):
             text = sanitize_whatsapp_template_param(str(value or ""))
             if not text:
-                # Meta rejects empty body params; OTP must stay strict.
-                if _is_otp_whatsapp_service(svc):
-                    raise AppError(
-                        status_code=400,
-                        error_code="INVALID_INPUT",
-                        message=(
-                            f"WhatsApp template body slot {index} is empty for template "
-                            f"'{canonical_name}' — check service template_variables mapping"
-                        ),
-                    )
-                # Avoid Meta-discouraged placeholders like "n/a".
-                text = "none"
+                # Meta rejects empty body params. Sending a placeholder ("none") put that word in
+                # front of patients ("Hi none, ..."), so fail this send with a reason instead; the
+                # notification is recorded as failed and can be retried once the data exists.
+                raise AppError(
+                    status_code=400,
+                    error_code="INVALID_INPUT",
+                    message=(
+                        f"WhatsApp template body slot {index} is empty for template "
+                        f"'{canonical_name}' — check service template_variables mapping "
+                        "or the participant's data"
+                    ),
+                )
             body_params.append({"type": "text", "text": text})
         components.append({"type": "body", "parameters": body_params})
 

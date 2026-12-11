@@ -508,7 +508,11 @@ async def test_pretest_reminders_skips_when_no_keys_configured(test_db_session, 
     )
     await test_db_session.commit()
 
-    assert result["matched"] == 0
+    # NOT-3: engagements without their own slot are listed (platform defaults may apply);
+    # with no binding anywhere the participant is skipped and nothing is sent.
+    assert result["matched"] == 1
+    assert result["sent"] == 0
+    assert result["skipped"] == 1
     assert len(deliver_calls) == 0
 
 
@@ -593,3 +597,102 @@ async def test_pretest_reminders_skips_missing_slot(test_db_session, monkeypatch
     assert result["skipped"] == 1
     assert len(deliver_calls) == 0
     assert result["details"][0]["reason"] == "missing slot_start_time for session_details"
+
+
+async def _non_strict_platform_settings(test_db_session) -> None:
+    await test_db_session.execute(text("DELETE FROM platform_settings"))
+    await test_db_session.execute(
+        text(
+            "INSERT INTO platform_settings (settings_id, b2c_default_assessment_package_id, "
+            "b2c_default_diagnostic_package_id, strict_engagement_notification_bindings) "
+            "VALUES (1, 1, 1, false)"
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_pretest_reminders_fall_back_to_platform_default_binding(test_db_session, monkeypatch):
+    """NOT-3: an engagement without its own pretest slot gets the platform default reminder."""
+    await _seed_dependencies(test_db_session)
+    await _non_strict_platform_settings(test_db_session)
+    await test_db_session.execute(text("DELETE FROM notification_events WHERE event_code = 'reminders.pretest'"))
+    await test_db_session.execute(
+        text(
+            "INSERT INTO notification_events (event_code, event_name, recipient_type, delivery_channel, "
+            "notification_services, engagement_type_id, condition_key) "
+            "VALUES ('reminders.pretest', 'Pretest', 'user', 'whatsapp', CAST(:svc AS jsonb), NULL, 'default')"
+        ),
+        {"svc": json.dumps([{"service_key": PRETEST_WHATSAPP_KEY}])},
+    )
+    await _insert_engagement(
+        test_db_session, engagement_id=9620, engagement_code="ENG9620", status="running", bind_services=False
+    )
+    await _insert_participant(
+        test_db_session, engagement_id=9620, user_id=96201, engagement_date="2026-06-02", slot_start_time="08:00:00"
+    )
+    await test_db_session.commit()
+
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+    notifications_service, engagements_repository = _services()
+    try:
+        result = await dispatch_pretest_reminders(
+            test_db_session,
+            notifications_service=notifications_service,
+            engagements_repository=engagements_repository,
+            as_of=date(2026, 6, 1),
+            dry_run=False,
+        )
+        await test_db_session.commit()
+    finally:
+        await test_db_session.execute(
+            text("DELETE FROM notification_events WHERE event_code = 'reminders.pretest'")
+        )
+        await test_db_session.commit()
+
+    assert result["matched"] == 1
+    assert result["sent"] == 1
+    assert len(deliver_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_pretest_reminders_respect_binding_recipient_type(test_db_session, monkeypatch):
+    """NOT-3: a slot bound to custom contacts must not be sent to the participant."""
+    await _seed_dependencies(test_db_session)
+    await _insert_engagement(
+        test_db_session, engagement_id=9621, engagement_code="ENG9621", status="running", bind_services=False
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO engagement_notifications (engagement_id, event_code, event_name, recipient_type, "
+            "delivery_channel, notification_services, recipient_config) "
+            "VALUES (9621, 'reminders.pretest', 'Pretest', 'custom', 'whatsapp', CAST(:svc AS jsonb), "
+            "CAST(:cfg AS jsonb))"
+        ),
+        {
+            "svc": json.dumps([{"service_key": PRETEST_WHATSAPP_KEY}]),
+            "cfg": json.dumps({"phones": ["9000011111"]}),
+        },
+    )
+    await _insert_participant(
+        test_db_session, engagement_id=9621, user_id=96211, engagement_date="2026-06-02", slot_start_time="08:00:00"
+    )
+    await test_db_session.commit()
+
+    deliver_calls: list[dict] = []
+    patch_service_direct_deliver(monkeypatch, deliver_calls)
+    notifications_service, engagements_repository = _services()
+    result = await dispatch_pretest_reminders(
+        test_db_session,
+        notifications_service=notifications_service,
+        engagements_repository=engagements_repository,
+        as_of=date(2026, 6, 1),
+        dry_run=False,
+    )
+    await test_db_session.commit()
+
+    assert result["sent"] == 1
+    assert len(deliver_calls) == 1
+    members = deliver_calls[0]["members"]
+    assert [m.get("phone") for m in members] == ["9000011111"]
+    assert all(m.get("user_id") != 96211 for m in members)

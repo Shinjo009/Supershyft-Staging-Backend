@@ -14,7 +14,12 @@ from modules.assessments.package_questions_service import AssessmentPackageCateg
 from modules.engagements.repository import EngagementsRepository
 from modules.metsights.service import MetsightsService
 from modules.notifications.dedup import should_skip_notification_on_date
-from modules.notifications.schemas import DispatchRequest
+from modules.engagement_notifications.service_config import extract_service_keys
+from modules.notifications.reminder_dispatch import (
+    dispatch_reminder,
+    reminder_context,
+    resolve_reminder_bindings,
+)
 from modules.notifications.service import NotificationsService
 
 logger = logging.getLogger(__name__)
@@ -162,8 +167,17 @@ async def dispatch_questionnaire_reminders(
     if dry_run:
         for user_id, engagement_id, engagement_date, qr_before_services, qr_after_services in participants:
             reminder_type = "reminder_before" if engagement_date == tomorrow else "reminder_after"
-            keys = qr_before_services if engagement_date == tomorrow else qr_after_services
-            service_keys = [cfg.service_key for cfg in keys]
+            dry_bindings = await resolve_reminder_bindings(
+                db,
+                event_code=(
+                    "reminders.questionnaire_before"
+                    if reminder_type == "reminder_before"
+                    else "reminders.questionnaire_after"
+                ),
+                engagement_id=engagement_id,
+                context=reminder_context(user_id=user_id, engagement_id=engagement_id),
+            )
+            service_keys = [k for b in dry_bindings for k in extract_service_keys(b.notification_services)]
             details.append({
                 "user_id": user_id,
                 "engagement_id": engagement_id,
@@ -201,8 +215,23 @@ async def dispatch_questionnaire_reminders(
                 "reason": f"engagement_date {engagement_date} is neither tomorrow nor yesterday",
             })
             continue
-        service_keys = [cfg.service_key for cfg in service_configs]
-        if not service_configs:
+        _ = service_configs  # slot rows only; bindings below include platform defaults
+        questionnaire_event = (
+            "reminders.questionnaire_before"
+            if reminder_type == "reminder_before"
+            else "reminders.questionnaire_after"
+        )
+        reminder_ctx = reminder_context(user_id=user_id, engagement_id=engagement_id)
+        # NOT-3: resolve bindings (engagement slots, else platform defaults) with their
+        # recipient type and emit condition instead of sending slot services to the participant.
+        bindings = await resolve_reminder_bindings(
+            db,
+            event_code=questionnaire_event,
+            engagement_id=engagement_id,
+            context=reminder_ctx,
+        )
+        service_keys = [k for b in bindings for k in extract_service_keys(b.notification_services)]
+        if not service_keys:
             skipped += 1
             details.append({
                 "user_id": user_id, "engagement_id": engagement_id,
@@ -261,11 +290,6 @@ async def dispatch_questionnaire_reminders(
                 })
                 continue
 
-            questionnaire_event = (
-                "reminders.questionnaire_before"
-                if reminder_type == "reminder_before"
-                else "reminders.questionnaire_after"
-            )
             dispatched_any = False
             skipped_all = True
             skip_reason = await should_skip_notification_on_date(
@@ -288,30 +312,33 @@ async def dispatch_questionnaire_reminders(
                 })
                 continue
 
-            for cfg in service_configs:
-                sk = cfg.service_key
-                skipped_all = False
-                await notifications_service.dispatch(
-                    db,
-                    payload=DispatchRequest(
-                        service_key=sk,
-                        event_code=questionnaire_event,
-                        user_ids=[user_id],
-                        engagement_id=engagement_id,
-                        external_link=cfg.external_link,
-                    ),
-                    triggered_by_user_id=None,
-                )
-                dispatched_any = True
+            outcomes = await dispatch_reminder(
+                db,
+                notifications_service=notifications_service,
+                event_code=questionnaire_event,
+                engagement_id=engagement_id,
+                context=reminder_ctx,
+                bindings=bindings,
+            )
+            failed_reasons = [o.reason for o in outcomes if o.action == "failed"]
+            for outcome in outcomes:
+                if outcome.action == "sent":
+                    dispatched_any = True
+                if outcome.action != "skipped":
+                    skipped_all = False
                 details.append({
                     "user_id": user_id,
                     "engagement_id": engagement_id,
                     "engagement_date": engagement_date.isoformat(),
                     "reminder_type": reminder_type,
-                    "service_key": sk,
-                    "action": "sent",
-                    "reason": f"dispatched '{sk}'",
+                    "service_key": outcome.service_key,
+                    "recipient_type": outcome.recipient_type,
+                    "action": outcome.action,
+                    "reason": outcome.reason,
                 })
+            if failed_reasons and not dispatched_any:
+                failed += 1
+                continue
 
             if dispatched_any:
                 sent += 1

@@ -353,6 +353,32 @@ class EngagementNotificationsRepository:
             source_binding_id=row.id,
         )
 
+    async def _add_missing_default_services(
+        self,
+        db: AsyncSession,
+        *,
+        slot: EngagementNotification,
+        row: NotificationEventBinding,
+    ) -> None:
+        incoming = normalize_notification_services(row.notification_services)
+        prior = normalize_notification_services(slot.notification_services)
+        all_keys = {c.service_key for c in [*prior, *incoming] if c.service_key}
+        if not all_keys:
+            return
+        known = await db.execute(
+            select(NotificationService.service_key).where(NotificationService.service_key.in_(all_keys))
+        )
+        known_keys = set(known.scalars().all())
+        # Keep every prior service that still exists (dangling keys from deleted services are
+        # dropped); append default services the slot lacks.
+        kept = [c for c in prior if c.service_key in known_keys]
+        have = {c.service_key for c in kept}
+        additions = [c for c in incoming if c.service_key in known_keys and c.service_key not in have]
+        if len(kept) == len(prior) and not additions:
+            return
+        slot.notification_services = serialize_for_db([*kept, *additions])
+        await db.flush()
+
     async def seed_from_global_defaults(
         self,
         db: AsyncSession,
@@ -385,18 +411,11 @@ class EngagementNotificationsRepository:
 
         created: list[EngagementNotification] = []
         for event_code in sorted(codes):
+            # One query returns global (+ type-specific when typed) rows; the old code fetched
+            # globals twice. Rows for the same slot are merged by upsert (services unioned).
             candidate_rows = await self._bindings_repo.list_for_event(
-                db, event_code=event_code, engagement_type_id=None
+                db, event_code=event_code, engagement_type_id=type_id
             )
-            if type_id is not None:
-                candidate_rows = [
-                    *candidate_rows,
-                    *(
-                        await self._bindings_repo.list_for_event(
-                            db, event_code=event_code, engagement_type_id=type_id
-                        )
-                    ),
-                ]
             for row in candidate_rows:
                 normalized_code = map_legacy_event_code(row.event_code)
                 slot_key = (
@@ -406,11 +425,12 @@ class EngagementNotificationsRepository:
                     row.condition_key or "default",
                 )
                 if slot_key in existing_keys:
-                    already = next(
-                        (s for s in existing_slots if _slot_key(s) == slot_key),
-                        None,
-                    )
-                    if already is not None and already.source_binding_id is not None:
+                    already = next((s for s in existing_slots if _slot_key(s) == slot_key), None)
+                    if already is not None:
+                        # The engagement already has this slot (often customised by staff):
+                        # only add default services it lacks; never replace its services,
+                        # links, recipients or conditions.
+                        await self._add_missing_default_services(db, slot=already, row=row)
                         continue
                 obj = await self._clone_global_row(db, engagement_id=engagement_id, row=row)
                 if obj is not None:

@@ -43,7 +43,7 @@ async def _seed_dependencies(test_db_session) -> None:
             "INSERT INTO notification_services "
             "(service_key, display_name, channel, template_name, email_subject, email_body, is_active, require_blood_report_url, "
             "require_bio_ai_report_url, require_participant_detail) "
-            "VALUES (:sk, :dn, 'whatsapp', 'qr-reminder', true, false, false, false) "
+            "VALUES (:sk, :dn, 'whatsapp', 'qr-reminder', '', '', true, false, false, false) "
             "ON CONFLICT (service_key) DO UPDATE SET is_active = true"
         ),
         {"sk": QR_SERVICE_KEY, "dn": QR_SERVICE_KEY},

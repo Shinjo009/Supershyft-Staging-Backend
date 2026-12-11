@@ -299,7 +299,7 @@ async def test_list_and_delete_blocked_by_engagement_notification(
 
 
 @pytest.mark.asyncio
-async def test_list_and_delete_succeeds_when_only_notification_logs_exist(
+async def test_delete_with_notification_logs_deactivates_and_keeps_logs(
     async_client, test_db_session
 ):
     await _seed_employee(test_db_session, user_id=98105, employee_id=98105)
@@ -330,18 +330,18 @@ async def test_list_and_delete_succeeds_when_only_notification_logs_exist(
         headers=_auth_header(98105),
     )
     assert del_resp.status_code == 200
-    assert del_resp.json()["data"]["deleted"] is True
+    # NOT-13: logs are the audit trail and dedup history, so the service is deactivated.
+    assert del_resp.json()["data"]["deleted"] is False
+    assert del_resp.json()["data"]["deactivated"] is True
 
     row = await test_db_session.execute(
-        text(
-            "SELECT notification_service_id FROM notification_services WHERE service_key = :sk"
-        ),
+        text("SELECT is_active FROM notification_services WHERE service_key = :sk"),
         {"sk": "svc-has-logs"},
     )
-    assert row.scalar_one_or_none() is None
+    assert row.scalar_one() is False
 
     log_count = await test_db_session.execute(
         text("SELECT COUNT(*) FROM notifications WHERE service_key = :sk"),
         {"sk": "svc-has-logs"},
     )
-    assert int(log_count.scalar_one()) == 0
+    assert int(log_count.scalar_one()) == 1
