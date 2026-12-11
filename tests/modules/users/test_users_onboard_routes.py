@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 
 from core.config import settings
+from tests.helpers.auth import employee_auth_header, make_employee
 
 
 @pytest.mark.asyncio
@@ -123,6 +124,7 @@ async def test_public_onboard_by_user_id_skips_personal_fields(async_client, tes
             "'12 Main', '411001', 'MH', 'IN', false, 1)"
         )
     )
+    test_db_session.add(make_employee(employee_id=72101, role="admin"))
     await test_db_session.commit()
 
     payload = {
@@ -132,7 +134,9 @@ async def test_public_onboard_by_user_id_skips_personal_fields(async_client, tes
         "blood_collection_time_slot": "10:00",
         "participant_blood_group": "B+",
     }
-    response = await async_client.post("/users/public/onboard", json=payload)
+    response = await async_client.post(
+        "/users/public/onboard", json=payload, headers=employee_auth_header(72101)
+    )
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["user_id"] == 2101
@@ -179,13 +183,18 @@ async def test_public_onboard_by_unknown_user_id_returns_404(async_client, test_
         "blood_collection_date": "2026-02-01",
         "blood_collection_time_slot": "10:00",
     }
-    response = await async_client.post("/users/public/onboard", json=payload)
+    test_db_session.add(make_employee(employee_id=72102, role="admin"))
+    await test_db_session.commit()
+    response = await async_client.post(
+        "/users/public/onboard", json=payload, headers=employee_auth_header(72102)
+    )
     assert response.status_code == 404
     assert response.json()["error_code"] == "USER_NOT_FOUND"
 
 
 @pytest.mark.asyncio
-async def test_public_onboard_overwrites_existing_profile_fields(async_client, test_db_session):
+async def test_public_onboard_fills_only_empty_profile_fields(async_client, test_db_session):
+    """Anonymous onboarding by phone must not rewrite an existing account's identity fields."""
     # Seed active assessment package used by B2C onboarding.
     await test_db_session.execute(
         text(
@@ -229,9 +238,9 @@ async def test_public_onboard_overwrites_existing_profile_fields(async_client, t
         text("SELECT first_name, last_name, city FROM users WHERE user_id = 2001")
     )
     row = result.first()
-    assert row.first_name == "NewFirst"
-    assert row.last_name == "NewLast"
-    assert row.city == "Pune"
+    assert row.first_name == "Existing"  # already set: not overwritten
+    assert row.last_name == "NewLast"  # was empty: filled
+    assert row.city == "Pune"  # was empty: filled
 
 
 @pytest.mark.asyncio
@@ -610,8 +619,9 @@ async def test_engagement_onboard_prefers_payload_referred_by(async_client, test
 
 
 @pytest.mark.asyncio
-async def test_engagement_onboard_overwrites_existing_address_fields(async_client, test_db_session):
-    """B2B onboard overwrites address/city/state/country/pincode even when already set."""
+async def test_engagement_onboard_keeps_existing_profile_address(async_client, test_db_session):
+    """Anonymous camp-link onboard must not rewrite a set profile address; the participant row
+    (used for collection) still gets the address from the payload."""
     await test_db_session.execute(
         text(
             "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
@@ -678,11 +688,11 @@ async def test_engagement_onboard_overwrites_existing_address_fields(async_clien
             )
         )
     ).first()
-    assert row.address == "New Street 42"
-    assert row.pin_code == "560001"
-    assert row.city == "Bengaluru"
-    assert row.state == "KA"
-    assert row.country == "IN"
+    assert row.address == "Old Street"
+    assert row.pin_code == "110001"
+    assert row.city == "Delhi"
+    assert row.state == "DL"
+    assert row.country == "India"
 
     data = response.json()["data"]
     participant_row = (
@@ -799,8 +809,8 @@ async def test_public_onboard_persists_address_on_user_engagement_and_participan
 
 
 @pytest.mark.asyncio
-async def test_engagement_onboard_overwrites_existing_age_and_email(async_client, test_db_session):
-    """B2B onboard overwrites age and email even when already set."""
+async def test_engagement_onboard_keeps_existing_age_and_email(async_client, test_db_session):
+    """Anonymous camp-link onboard must not rewrite a set name, age or email."""
     await test_db_session.execute(
         text(
             "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
@@ -846,9 +856,9 @@ async def test_engagement_onboard_overwrites_existing_age_and_email(async_client
             text("SELECT first_name, age, email FROM users WHERE user_id = 2102")
         )
     ).first()
-    assert row.first_name == "Renamed"
-    assert row.age == 35
-    assert row.email == "new@example.com"
+    assert row.first_name == "Existing"
+    assert row.age == 28
+    assert row.email == "old@example.com"
 
 
 @pytest.mark.asyncio
@@ -2505,3 +2515,67 @@ async def test_public_onboard_consent_false_rejected(async_client, test_db_sessi
         )
     ).first()
     assert row is None
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_by_user_id_requires_staff(async_client, test_db_session):
+    await test_db_session.execute(
+        text(
+            "INSERT INTO users (user_id, first_name, age, phone, email, gender, status) "
+            "VALUES (2301, 'Victim', 40, '7766554433', 'victim@example.com', 'female', 1)"
+        )
+    )
+    await test_db_session.commit()
+
+    payload = {
+        "user_id": 2301,
+        "first_name": "Attacker",
+        "gender": "male",
+        "email": "attacker@example.com",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+    anonymous = await async_client.post("/users/public/onboard", json=payload)
+    assert anonymous.status_code == 401
+
+    from tests.helpers.auth import user_auth_header
+
+    as_user = await async_client.post(
+        "/users/public/onboard", json=payload, headers=user_auth_header(2301)
+    )
+    assert as_user.status_code == 401
+
+    row = (
+        await test_db_session.execute(
+            text("SELECT first_name, gender, email FROM users WHERE user_id = 2301")
+        )
+    ).first()
+    assert row.first_name == "Victim"
+    assert row.gender == "female"
+    assert row.email == "victim@example.com"
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_by_user_id_rejects_inferior_admin_without_users_grant(
+    async_client, test_db_session
+):
+    await test_db_session.execute(
+        text(
+            "INSERT INTO users (user_id, first_name, age, phone, status) "
+            "VALUES (2302, 'Someone', 40, '7766554434', 1)"
+        )
+    )
+    test_db_session.add(make_employee(employee_id=72103, role="inferior_admin"))
+    await test_db_session.commit()
+
+    response = await async_client.post(
+        "/users/public/onboard",
+        json={
+            "user_id": 2302,
+            "blood_collection_date": "2026-02-01",
+            "blood_collection_time_slot": "10:00",
+        },
+        headers=employee_auth_header(72103),
+    )
+    assert response.status_code == 403
+    assert response.json()["error_code"] == "PERMISSION_DENIED"

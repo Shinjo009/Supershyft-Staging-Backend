@@ -2423,6 +2423,22 @@ class ReportsService:
                 message="Health Span Index is only available for FitPrint assessments",
             )
 
+        # Questionnaire answers are read from every source instance; each must be the caller's own.
+        requested_source_ids = {int(i) for i in source_assessment_instance_ids}
+        if requested_source_ids:
+            owned_result = await db.execute(
+                select(AssessmentInstance.assessment_instance_id)
+                .where(AssessmentInstance.assessment_instance_id.in_(requested_source_ids))
+                .where(AssessmentInstance.user_id == user_id)
+            )
+            owned_ids = {int(i) for i in owned_result.scalars().all()}
+            if owned_ids != requested_source_ids:
+                raise AppError(
+                    status_code=404,
+                    error_code="ASSESSMENT_NOT_FOUND",
+                    message="Assessment does not exist",
+                )
+
         # Step 2: Get or fetch the FitPrint report (cache in individual_health_report)
         existing_report = await self._get_individual_report(
             db,

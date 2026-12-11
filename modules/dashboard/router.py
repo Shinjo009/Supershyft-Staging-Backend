@@ -73,6 +73,8 @@ from modules.dashboard.service import (
     year_stats_payload,
 )
 from modules.employee.dependencies import get_current_employee
+from core.exceptions import AppError
+from modules.employee.models import EmployeeRole
 from modules.employee.service import EmployeeContext
 from modules.engagements.models import Engagement, EngagementParticipant
 from modules.notifications.dependencies import get_notifications_service
@@ -80,7 +82,29 @@ from modules.notifications.service import NotificationsService
 from modules.questionnaire.dependencies import get_questionnaire_management_service
 from modules.questionnaire.service import QuestionnaireService
 
-router = APIRouter(prefix="/admin/dashboard", tags=["dashboard"])
+async def require_dashboard_staff(
+    employee: EmployeeContext = Depends(get_current_employee),
+) -> EmployeeContext:
+    """Dashboard data covers every user and engagement: admins and Inferior Admins only.
+
+    ``/admin/dashboard`` is excluded from the RBAC middleware, and ``get_current_employee`` alone
+    accepts any active employee role (legacy org manager / expert / assistant rows included).
+    """
+
+    if employee.role not in (EmployeeRole.admin, EmployeeRole.inferior_admin):
+        raise AppError(
+            status_code=403,
+            error_code="FORBIDDEN",
+            message="You do not have permission to view the dashboard",
+        )
+    return employee
+
+
+router = APIRouter(
+    prefix="/admin/dashboard",
+    tags=["dashboard"],
+    dependencies=[Depends(require_dashboard_staff)],
+)
 
 
 @router.get("/year-stats")

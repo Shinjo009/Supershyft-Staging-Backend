@@ -266,6 +266,7 @@ class EmployeeAuthService:
         now = datetime.now(timezone.utc)
         if now >= session.otp_expires_at:
             await self._repository.delete_otp_session(db, session.session_id)
+            await db.commit()
             raise AppError(
                 status_code=401,
                 error_code="AUTH_FAILED",
@@ -274,12 +275,15 @@ class EmployeeAuthService:
 
         if getattr(session, "failed_attempts", 0) >= self._MAX_OTP_ATTEMPTS:
             await self._repository.delete_otp_session(db, session.session_id)
+            await db.commit()
             raise AppError(status_code=429, error_code="RATE_LIMITED", message="Too many failed attempts")
 
         bypass_allowed = per_phone_bypass_allowed(phone_candidates, otp) or global_bypass_allowed(otp)
         if not bypass_allowed and not verify_otp(otp, session.otp_hash, self._otp_secret()):
             session.failed_attempts = getattr(session, "failed_attempts", 0) + 1
-            await db.flush()
+            # Commit before raising: the request session rolls back on error, which would
+            # otherwise undo the counter and the max-attempts lockout would never trigger.
+            await db.commit()
             raise AppError(status_code=401, error_code="AUTH_FAILED", message="Invalid OTP")
 
         session_id_for_audit = session.session_id

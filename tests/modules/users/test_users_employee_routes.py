@@ -47,12 +47,15 @@ async def _seed_notification_service(test_db_session, service_key: str = "bookin
 async def test_create_user_is_public_without_auth(async_client, test_db_session):
     # Avoid 1234567890 (often already present); teardown deletes by phone for high user_id rows.
     phone = "8877665501"
-    response = await async_client.post("/users", json={"phone": phone, "age": 25})
+    response = await async_client.post("/users", json={"phone": phone, "age": 25, "status": "inactive"})
     assert response.status_code == 200
-    user_id = response.json()["data"]["user_id"]
-    created = await test_db_session.get(User, user_id)
-    assert created is not None
-    assert created.phone == phone
+    # Anonymous signup gets a uniform acknowledgement (no account id / existence signal).
+    assert response.json()["data"] == {"accepted": True}
+    created = (
+        await test_db_session.execute(select(User).where(User.phone == phone))
+    ).scalar_one()
+    # Anonymous callers cannot choose the account status.
+    assert created.status == "active"
 
 
 @pytest.mark.asyncio
@@ -61,12 +64,13 @@ async def test_create_user_does_not_require_employee(async_client, test_db_sessi
     await test_db_session.commit()
 
     payload = {"phone": "1234567891", "first_name": "Public", "age": 28}
-    from tests.helpers.auth import user_auth_header
+    # A token for a non-existent employee is treated as anonymous signup.
     response = await async_client.post("/users", headers=_auth_header(9001), json=payload)
     assert response.status_code == 200
-    user_id = response.json()["data"]["user_id"]
-    created = await test_db_session.get(User, user_id)
-    assert created is not None
+    assert response.json()["data"] == {"accepted": True}
+    created = (
+        await test_db_session.execute(select(User).where(User.phone == "1234567891"))
+    ).scalar_one()
     assert created.first_name == "Public"
 
 
@@ -122,7 +126,7 @@ async def test_employee_create_user_age_18_derives_jan_first_dob(async_client, t
 
 
 @pytest.mark.asyncio
-async def test_create_user_returns_existing_user_id_when_phone_exists(async_client, test_db_session):
+async def test_create_user_anonymous_does_not_reveal_existing_phone(async_client, test_db_session):
     phone = "5550000777"
     test_db_session.add(
         User(age=28, user_id=95077, phone=phone, status="active", first_name="Existing")
@@ -134,8 +138,26 @@ async def test_create_user_returns_existing_user_id_when_phone_exists(async_clie
         json={"phone": phone, "first_name": "New", "age": 30},
     )
     assert response.status_code == 200
+    assert response.json()["data"] == {"accepted": True}
+    existing = await test_db_session.get(User, 95077)
+    await test_db_session.refresh(existing)
+    assert existing.first_name == "Existing"
+
+
+@pytest.mark.asyncio
+async def test_create_user_staff_gets_existing_user_id_when_phone_exists(async_client, test_db_session):
+    phone = "5550000778"
+    test_db_session.add(User(age=28, user_id=95078, phone=phone, status="active"))
+    await test_db_session.flush()
+    test_db_session.add(Employee(employee_id=10003, name="Employee 10003", phone="0000010003", email="employee10003@test.example", role="admin", status="active"))
+    await test_db_session.commit()
+
+    response = await async_client.post(
+        "/users", headers=_auth_header(10003), json={"phone": phone, "age": 30}
+    )
+    assert response.status_code == 200
     body = response.json()["data"]
-    assert body["user_id"] == 95077
+    assert body["user_id"] == 95078
     assert body["created"] is False
 
 

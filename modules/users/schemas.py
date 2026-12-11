@@ -270,17 +270,6 @@ class UnlinkRequest(BaseModel):
     child_user_id: PositiveIntId | None = None
 
 
-class BookBioAiRequest(BaseModel):
-    """Authenticated B2C booking: new engagement, slot, assessment instance, Metsights record (when configured)."""
-
-    blood_collection_date: date
-    blood_collection_time_slot: ShortSafeText
-    diagnostic_package_id: PositiveIntId | None = None
-    address: OptionalAddressText = None
-    pincode: OptionalPinCode = None
-    city: OptionalCityStateCountry = None
-
-
 class BookBioAiMemberPayload(BaseModel):
     """One member in a batch Bio AI or blood-test booking."""
 

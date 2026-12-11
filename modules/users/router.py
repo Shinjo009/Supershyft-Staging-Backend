@@ -26,7 +26,11 @@ from modules.engagements.engagement_feedback_service import EngagementFeedbackSe
 from modules.users.dependencies import get_participant_journey_service, get_users_service
 from modules.users.serializers import api_age_for_user, api_age_for_user_response
 from modules.users.participant_journey_service import ParticipantJourneyService
-from modules.employee.dependencies import get_current_employee, get_optional_employee
+from modules.employee.dependencies import (
+    get_current_employee,
+    get_optional_employee,
+    get_optional_employee_if_authenticated,
+)
 from modules.employee.service import EmployeeContext
 from modules.employee.models import EmployeeRole
 from modules.employee.permissions import PermissionAction, context_task_allows, permission_denied
@@ -36,7 +40,6 @@ from modules.export_logs.service import ExportLogsService
 from modules.metsights.dependencies import get_metsights_sync_service
 from modules.metsights.sync_service import MetsightsSyncService
 from modules.users.schemas import (
-    BookBioAiRequest,
     EmployeeCreateUserRequest,
     EmployeeUpdateUserRequest,
     EngagementOnboardConfirmPaymentRequest,
@@ -84,6 +87,37 @@ def _require_user_or_employee(
         status_code=401,
         error_code="AUTH_FAILED",
         message="Authentication failed",
+    )
+
+
+def _ensure_staff_can_edit_user_profiles(employee: EmployeeContext | None) -> None:
+    """Admins, or Inferior Admins holding ``users.profiles`` edit, may act on an existing user by id.
+
+    Used on routes excluded from the RBAC middleware, so the task grant is checked here.
+    """
+
+    if employee is None:
+        raise AppError(
+            status_code=401,
+            error_code="AUTH_FAILED",
+            message="Staff authentication is required to onboard an existing user",
+        )
+    if employee.role == EmployeeRole.admin:
+        return
+    if employee.role == EmployeeRole.inferior_admin and context_task_allows(
+        employee, "users", "profiles", PermissionAction.edit
+    ):
+        return
+    raise permission_denied("users", PermissionAction.edit, "profiles")
+
+
+def _is_staff_user_creator(employee: EmployeeContext | None) -> bool:
+    if employee is None:
+        return False
+    if employee.role == EmployeeRole.admin:
+        return True
+    return employee.role == EmployeeRole.inferior_admin and context_task_allows(
+        employee, "users", "profiles", PermissionAction.edit
     )
 
 
@@ -161,8 +195,12 @@ async def public_onboard_user(
     payload: PublicUserOnboardRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext | None = Depends(get_optional_employee_if_authenticated),
     users_service: UsersService = Depends(get_users_service),
 ):
+    if payload.user_id is not None:
+        # Onboarding an existing account by id overwrites that user's profile; staff only.
+        _ensure_staff_can_edit_user_profiles(employee)
     result = await users_service.public_onboard_user(
         db,
         payload=payload,
@@ -523,39 +561,6 @@ async def list_my_appointments(
         limit=limit,
     )
     return success_response(data, meta={"page": page, "limit": limit, "total": total})
-
-
-@router.post("/{user_id}/book-bio-ai")
-async def book_bio_ai_for_user(
-    user_id: int,
-    payload: BookBioAiRequest,
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(get_current_user),
-    employee: EmployeeContext | None = Depends(get_optional_employee),
-    users_service: UsersService = Depends(get_users_service),
-):
-    """Bio AI booking for a user (self, family primary booking for a child, or staff on behalf of any user).
-
-    Creates a confirmed booking and runs fulfillment immediately. Does not create Razorpay orders or rows
-    in ``orders`` / ``order_bookings`` / ``payments``.
-
-    Response ``data`` matches ``POST /users/public/onboard`` (``user_id``, ``created``, ``is_participant``,
-    ``engagement_id``, ``engagement_code``, ``engagement_participant_id``, ``assessment_instance_id``, ``metsights_record_id``).
-    For this route ``created`` is always false (the user already exists).
-    """
-
-    result = await users_service.book_bio_ai_for_user_without_payment(
-        db,
-        current_user=current_user,
-        target_user_id=user_id,
-        employee=employee,
-        payload=payload,
-        ip_address=get_client_ip(request),
-        user_agent=request.headers.get("User-Agent", "unknown"),
-        endpoint=str(request.url.path),
-    )
-    return success_response(result.model_dump())
 
 
 @router.get("/me/profiles")
@@ -956,10 +961,22 @@ async def employee_create_user(
     payload: EmployeeCreateUserRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext | None = Depends(get_optional_employee_if_authenticated),
     users_service: UsersService = Depends(get_users_service),
 ):
+    """Create a user. Public for app signup; staff callers get the user id back.
+
+    Anonymous callers cannot choose ``status`` and get the same response whether or not
+    the phone is already registered, so the route is not a phone → account lookup.
+    """
+
+    is_staff = _is_staff_user_creator(employee)
+    if not is_staff:
+        payload = payload.model_copy(update={"status": "active"})
     user, created = await users_service.create_user_by_employee(
         db,
+        employee=employee if is_staff else None,
+        expose_conflict_user_id=is_staff,
         payload=payload,
         ip_address=get_client_ip(request),
         user_agent=request.headers.get("User-Agent", "unknown"),
@@ -973,6 +990,8 @@ async def employee_create_user(
         await notify_user_registered(db, user=user)
         await db.commit()
 
+    if not is_staff:
+        return success_response({"accepted": True})
     return success_response({"user_id": user.user_id, "created": created})
 
 

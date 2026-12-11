@@ -353,7 +353,7 @@ def _excluded(path: str, method: str) -> bool:
         return True
     if path in {"/users/onboard/send-otp", "/users/onboard/verify-otp"} and method == "POST":
         return True
-    if path.startswith("/users/me") or path.endswith("/book-bio-ai"):
+    if path.startswith("/users/me"):
         return True
     if path.endswith("/metsights/sync-records"):
         return True
@@ -747,8 +747,8 @@ async def authorize_inferior_admin_request(
         return
     if request.url.path == "/server-health/metrics":
         return
-    if request.headers.get("x-api-key") and request.url.path.startswith("/notifications"):
-        return
+    # No x-api-key shortcut here: API-key callers send no Bearer token and already returned above.
+    # A staff Bearer token is always authorized by its grants, even if an x-api-key header is added.
     try:
         from core.subject_auth import jwt_subject_typ, parse_subject_id
 

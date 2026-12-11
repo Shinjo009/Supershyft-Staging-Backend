@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +26,7 @@ from modules.diagnostics.models import (
     DiagnosticPackageReason,
     DiagnosticPackageSample,
     DiagnosticPackageTag,
+    DiagnosticPackageTestGroup,
     DiagnosticTestGroup,
     HealthParameter,
     ParameterType as ORMParameterType,
@@ -115,6 +117,16 @@ _DUPLICATE_PROVIDER_CANONICAL = {
     "redcliffe": "redcliffe",
 }
 _DUPLICATE_PROVIDER_ORDER = ("Healthians", "orange_health", "redcliffe")
+
+
+# Fields an app user may set on their own custom package (everything else is staff-only).
+_USER_CUSTOM_PACKAGE_FIELDS = frozenset(
+    {"package_name", "package_image", "diagnostic_provider", "collection_type", "gender_suitability"}
+)
+
+
+def _user_custom_package_fields(payload: dict) -> dict:
+    return {key: value for key, value in payload.items() if key in _USER_CUSTOM_PACKAGE_FIELDS}
 
 
 def _discount_percent(price: float | None, original_price: float | None) -> int | None:
@@ -1538,7 +1550,12 @@ class DiagnosticsService:
                     error_code="FORBIDDEN",
                     message="Only staff can create public packages; set custom to true to create your package",
                 )
+            # App users may only name their package and pick its lab. Price, lab codes and catalog
+            # placement are server-controlled; the price is derived from the assigned test groups.
+            payload = _user_custom_package_fields(payload)
             payload["created_by_user_id"] = current_user_id
+            same_as_package_id = None
+            copy_test_groups_from_package_id = None
 
         self._validate_package_common_fields(payload)
         self._validate_package_for_field(payload)
@@ -1649,6 +1666,9 @@ class DiagnosticsService:
         fields_set = data.model_fields_set
         payload = data.model_dump(exclude_none=True)
         payload.pop("no_of_tests", None)
+        if employee is None:
+            payload = _user_custom_package_fields(payload)
+            fields_set = set(fields_set) & _USER_CUSTOM_PACKAGE_FIELDS
 
         want_set_default = False
         if "is_default_for_group" in fields_set:
@@ -2708,6 +2728,29 @@ class DiagnosticsService:
         )
         return {"group_id": group_id, "test_ids": ordered_ids}
 
+    async def _recompute_user_custom_package_price(self, db, package) -> None:
+        """Price a user's custom package as the sum of its test groups (same rule as the app UI)."""
+
+        result = await db.execute(
+            select(DiagnosticTestGroup.price, DiagnosticTestGroup.original_price)
+            .join(
+                DiagnosticPackageTestGroup,
+                DiagnosticPackageTestGroup.group_id == DiagnosticTestGroup.group_id,
+            )
+            .where(DiagnosticPackageTestGroup.diagnostic_package_id == package.diagnostic_package_id)
+        )
+        price = Decimal("0")
+        original = Decimal("0")
+        for group_price, group_original in result.all():
+            sale = Decimal(group_price) if group_price is not None else Decimal("0")
+            price += sale
+            original += Decimal(group_original) if group_original is not None else sale
+        package.price = price
+        package.original_price = original
+        package.min_price = None
+        db.add(package)
+        await db.flush()
+
     async def assign_groups_to_package(
         self,
         db,
@@ -2782,6 +2825,8 @@ class DiagnosticsService:
             package_id=package_id,
             group_ids=data.group_ids,
         )
+        if employee is None:
+            await self._recompute_user_custom_package_price(db, package)
         action = (
             "EMPLOYEE_ASSIGN_DIAGNOSTIC_TEST_GROUPS_TO_PACKAGE"
             if employee is not None
@@ -2918,6 +2963,8 @@ class DiagnosticsService:
                 error_code="DIAGNOSTIC_GROUP_NOT_ASSIGNED_TO_PACKAGE",
                 message="This group is not assigned to this package",
             )
+        if employee is None:
+            await self._recompute_user_custom_package_price(db, package)
         action = (
             "EMPLOYEE_REMOVE_DIAGNOSTIC_TEST_GROUP_FROM_PACKAGE"
             if employee is not None

@@ -321,7 +321,7 @@ async def get_available_slots(
         }
         for m in payload.members
     ]
-    result = await booking_service.get_available_slots(db, members=members)
+    result = await booking_service.get_available_slots(db, members=members, caller_user_id=int(current_user.user_id))
     await db.commit()
     return success_response({"members": result})
 
@@ -344,6 +344,6 @@ async def lock_slots(
         }
         for m in payload.members
     ]
-    result = await booking_service.lock_slots(db, members=members)
+    result = await booking_service.lock_slots(db, members=members, caller_user_id=int(current_user.user_id))
     await db.commit()
     return success_response({"members": result})

@@ -858,6 +858,7 @@ async def get_available_slots(
     db: AsyncSession,
     *,
     members: list[dict[str, Any]],
+    caller_user_id: int,
 ) -> list[dict[str, Any]]:
     """Fetch available slots for draft bookings and booked home-collection reschedules."""
     results: list[dict[str, Any]] = []
@@ -890,6 +891,15 @@ async def get_available_slots(
         participant = participant_result.scalar_one_or_none()
         if participant is None:
             results.append({"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "User is not a participant"})
+            continue
+
+        if caller_user_id not in (participant.user_id, participant.booked_by_user_id):
+            results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "status": "error",
+                "message": "Not authorized to manage slots for this participant",
+            })
             continue
 
         if not engagement.diagnostic_package_id:
@@ -1093,6 +1103,7 @@ async def lock_slots(
     db: AsyncSession,
     *,
     members: list[dict[str, Any]],
+    caller_user_id: int,
 ) -> list[dict[str, Any]]:
     """Freeze or confirm slots for draft bookings and booked home-collection reschedules."""
     results: list[dict[str, Any]] = []
@@ -1127,6 +1138,15 @@ async def lock_slots(
         participant = participant_result.scalar_one_or_none()
         if participant is None:
             results.append({"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": "User is not a participant"})
+            continue
+
+        if caller_user_id not in (participant.user_id, participant.booked_by_user_id):
+            results.append({
+                "user_id": user_id,
+                "engagement_id": engagement_id,
+                "status": "error",
+                "message": "Not authorized to manage slots for this participant",
+            })
             continue
 
         if (engagement.status or "").strip().lower() != "draft":

@@ -70,7 +70,6 @@ from modules.users.address_utils import (
 )
 from modules.users.schemas import (
     BookBioAiBatchRequest,
-    BookBioAiRequest,
     BookBloodTestBatchRequest,
     BookingPaymentResponse,
     EmployeeCreateUserRequest,
@@ -148,6 +147,24 @@ def _onboard_email_attached_message(owner: User) -> str:
 
 def _non_null_profile_fields(data: dict) -> dict:
     return {key: value for key, value in data.items() if value is not None}
+
+
+# Flags an anonymous onboarding call may always set on an existing account.
+_ONBOARDING_ALWAYS_SET_FIELDS = frozenset({"is_participant"})
+
+
+def _fill_empty_profile_fields(existing: Any, updates: dict) -> dict:
+    """Keep only updates for fields that are empty on ``existing`` (plus always-set flags)."""
+
+    kept: dict = {}
+    for key, value in updates.items():
+        if key in _ONBOARDING_ALWAYS_SET_FIELDS:
+            kept[key] = value
+            continue
+        current = getattr(existing, key, None)
+        if current is None or (isinstance(current, str) and not current.strip()):
+            kept[key] = value
+    return kept
 
 
 _diagnostics_repo = DiagnosticsRepository()
@@ -1411,98 +1428,6 @@ class UsersService:
             key_id=result["key_id"],
         )
 
-    async def _create_bio_ai_bookings_without_payment(
-        self,
-        db: AsyncSession,
-        *,
-        members: list,
-        ip_address: str,
-        user_agent: str,
-        endpoint: str,
-        audit_user_id: int,
-        audit_action: str,
-    ) -> UserOnboardResponse:
-        """Create confirmed ``bookings`` rows, increment diagnostic counts, run Bio AI fulfillment — no Razorpay or ``orders``."""
-
-        from modules.diagnostics.models import DiagnosticPackage
-        from modules.payments.models import Booking
-        from modules.payments.services import _resolve_line_pricing
-
-        onboard: UserOnboardResponse | None = None
-
-        try:
-            for m in members:
-                row = await self._repository.get_user_by_id(db, m.user_id)
-                if row is None:
-                    raise AppError(status_code=400, error_code="INVALID_INPUT", message="User not found for line")
-
-                resolved = await _resolve_line_pricing(
-                    db, entity_type="diagnostic_package", entity_id=m.diagnostic_package_id
-                )
-                if isinstance(resolved, dict) and resolved.get("_error"):
-                    code, msg = resolved["_error"]
-                    raise AppError(status_code=code, error_code="PAYMENT_ERROR", message=msg)
-                line_paise, entity_name = resolved
-
-                meta = {
-                    "address": m.address,
-                    "pincode": m.pincode,
-                    "city": m.city,
-                    "blood_collection_date": m.blood_collection_date.isoformat(),
-                    "blood_collection_time_slot": m.blood_collection_time_slot,
-                    "diagnostic_package_id": m.diagnostic_package_id,
-                }
-
-                booking = Booking(
-                    user_id=m.user_id,
-                    entity_type="diagnostic_package",
-                    entity_id=m.diagnostic_package_id,
-                    entity_name=entity_name,
-                    booking_type="bio_ai",
-                    metadata_=meta,
-                    amount_paise=line_paise,
-                    currency="INR",
-                    status="confirmed",
-                )
-                db.add(booking)
-                await db.flush()
-
-                await db.execute(
-                    update(DiagnosticPackage)
-                    .where(DiagnosticPackage.diagnostic_package_id == booking.entity_id)
-                    .values(bookings_count=DiagnosticPackage.bookings_count + 1)
-                )
-
-                onboard = await self.fulfill_bio_ai_booking(
-                    db, booking=booking, booked_by_user_id=audit_user_id
-                )
-                if onboard is None:
-                    raise AppError(
-                        status_code=500,
-                        error_code="FULFILLMENT_FAILED",
-                        message="Bio AI fulfillment could not complete",
-                    )
-
-            if self._audit_service is None:
-                raise RuntimeError("Audit service is required")
-            await self._audit_service.log_event(
-                db,
-                action=audit_action,
-                endpoint=endpoint,
-                ip_address=ip_address,
-                user_agent=user_agent,
-                user_id=audit_user_id,
-                session_id=None,
-            )
-
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            raise
-
-        assert onboard is not None
-        return onboard
-
     async def book_bio_ai_batch_for_primary(
         self,
         db: AsyncSession,
@@ -1946,6 +1871,7 @@ class UsersService:
         db: AsyncSession,
         *,
         employee=None,
+        expose_conflict_user_id: bool = True,
         payload: EmployeeCreateUserRequest,
         ip_address: str,
         user_agent: str,
@@ -1962,7 +1888,9 @@ class UsersService:
                     status_code=409,
                     error_code="CONFLICT",
                     message="User already exists",
-                    details={"user_id": int(existing_email.user_id)},
+                    details=(
+                        {"user_id": int(existing_email.user_id)} if expose_conflict_user_id else None
+                    ),
                 )
 
         create_data = normalize_new_user_create_dict(
@@ -2644,11 +2572,15 @@ class UsersService:
             user = await self._repository.create_user(db, user)
             return user, True
 
-        if email_candidate is not None:
+        # Callers of this helper are unauthenticated (public, camp-link and family onboarding), and
+        # the phone alone identifies the account. Never overwrite identity fields the account
+        # already has — only fill gaps — so knowing someone's phone does not let a caller rewrite
+        # their name, DOB, gender, email or address.
+        profile_update = _fill_empty_profile_fields(existing, _non_null_profile_fields(patch_data))
+        if profile_update.get("email") is not None:
             await self._raise_if_onboard_email_owned_by_other_user(
-                db, email=email_candidate, user_id=int(existing.user_id)
+                db, email=str(profile_update["email"]), user_id=int(existing.user_id)
             )
-        profile_update = _non_null_profile_fields(patch_data)
         if profile_update:
             user = await self._repository.update_user_partial(
                 db, int(existing.user_id), profile_update
@@ -3256,84 +3188,6 @@ class UsersService:
             assessment_instance_id=onboard.assessment_instance_id,
             metsights_record_id=onboard.metsights_record_id,
             face_scan_link=link,
-        )
-
-    async def book_bio_ai_for_user_without_payment(
-        self,
-        db: AsyncSession,
-        *,
-        current_user: User,
-        target_user_id: int,
-        employee: "EmployeeContext | None",
-        payload: BookBioAiRequest,
-        ip_address: str,
-        user_agent: str,
-        endpoint: str,
-    ) -> UserOnboardResponse:
-        """Bio AI booking for ``target_user_id``: confirmed booking + immediate fulfillment; no payment tables."""
-
-        from modules.users.schemas import BookBioAiMemberPayload
-
-        if employee is None:
-            if current_user.parent_id is not None:
-                raise AppError(
-                    status_code=403,
-                    error_code="FORBIDDEN",
-                    message="Batch booking is only available for primary accounts",
-                )
-            target = await self._get_user_bookable_by_primary(
-                db, primary_user_id=current_user.user_id, target_user_id=target_user_id
-            )
-        else:
-            target = await self._repository.get_user_by_id(db, target_user_id)
-            if target is None:
-                raise AppError(status_code=404, error_code="USER_NOT_FOUND", message="User does not exist")
-
-        if self._platform_settings_service is None:
-            raise RuntimeError("Platform settings service is required")
-
-        _, default_diagnostic_id = await self._platform_settings_service.resolve_b2c_default_package_ids(db)
-        resolved_diagnostic = (
-            payload.diagnostic_package_id if payload.diagnostic_package_id is not None else default_diagnostic_id
-        )
-
-        if employee is None:
-            pkg = await _diagnostics_repo.get_package_by_id_basic(db, package_id=resolved_diagnostic)
-            if pkg is None:
-                raise AppError(
-                    status_code=404,
-                    error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND",
-                    message="Diagnostic package not found",
-                )
-            from modules.diagnostics.package_access import assert_custom_package_bookable
-
-            await assert_custom_package_bookable(
-                db,
-                pkg,
-                caller_user_id=current_user.user_id,
-                member_user_id=target.user_id,
-            )
-
-        member = BookBioAiMemberPayload(
-            user_id=target.user_id,
-            address=payload.address or target.address or "N/A",
-            pincode=payload.pincode or target.pin_code or "000000",
-            city=payload.city or target.city or "N/A",
-            blood_collection_date=payload.blood_collection_date,
-            blood_collection_time_slot=payload.blood_collection_time_slot,
-            diagnostic_package_id=resolved_diagnostic,
-        )
-
-        audit_action = "EMPLOYEE_BOOK_BIO_AI" if employee is not None else "USER_BOOK_BIO_AI"
-
-        return await self._create_bio_ai_bookings_without_payment(
-            db,
-            members=[member],
-            ip_address=ip_address,
-            user_agent=user_agent,
-            endpoint=endpoint,
-            audit_user_id=current_user.user_id,
-            audit_action=audit_action,
         )
 
     async def onboard_user_for_engagement(

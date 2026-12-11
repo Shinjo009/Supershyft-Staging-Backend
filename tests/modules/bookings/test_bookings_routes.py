@@ -2286,3 +2286,64 @@ async def test_book_blood_test_applies_complementary_consultation(
     ).one()
     assert eng_row.engagement_type == "blood_test_with_consultation"
     assert eng_row.consultations == cc
+
+
+@pytest.mark.asyncio
+async def test_lock_and_slots_reject_other_users_participant(async_client, test_db_session):
+    """A user may not lock slots for (or list slots of) a participant they don't own or book for."""
+    await _seed_healthians_diagnostic_package(test_db_session)
+    test_db_session.add_all(
+        [
+            User(user_id=930090, age=30, phone="9300900000", status="active", first_name="Victim",
+                 gender="female", city="Mumbai", parent_id=None),
+            User(user_id=930091, age=30, phone="9300910000", status="active", first_name="Other",
+                 gender="male", city="Mumbai", parent_id=None),
+        ]
+    )
+    await test_db_session.commit()
+    await _seed_draft_engagement(
+        test_db_session,
+        engagement_id=930190,
+        user_id=930090,
+        booked_by_user_id=930090,
+        locked=True,
+        status="scheduled",
+    )
+
+    freeze = AsyncMock(return_value={"status": True, "resCode": "RES0001", "data": {"slot_id": "STM_X"}})
+    with (
+        patch("modules.bookings.service.healthians_client.get_access_token", new_callable=AsyncMock, return_value="tok"),
+        patch("modules.bookings.service.healthians_client.freeze_slot_v1", freeze),
+    ):
+        lock = await async_client.post(
+            "/book/lock",
+            headers=_auth_header(930091),
+            json={
+                "members": [
+                    {
+                        "user_id": 930090,
+                        "engagement_id": 930190,
+                        "blood_collection_date": "2026-07-20",
+                        "blood_collection_time_slot_id": "STM_X",
+                        "blood_collection_time_slot": "11:00 AM",
+                    }
+                ]
+            },
+        )
+        slots = await async_client.post(
+            "/book/available-slots",
+            headers=_auth_header(930091),
+            json={
+                "members": [
+                    {"user_id": 930090, "engagement_id": 930190, "blood_collection_date": "2026-07-20"}
+                ]
+            },
+        )
+
+    assert lock.status_code == 200
+    assert lock.json()["data"]["members"][0]["status"] == "error"
+    assert "Not authorized" in lock.json()["data"]["members"][0]["message"]
+    freeze.assert_not_awaited()
+    assert slots.status_code == 200
+    assert slots.json()["data"]["members"][0]["status"] == "error"
+    assert "Not authorized" in slots.json()["data"]["members"][0]["message"]
