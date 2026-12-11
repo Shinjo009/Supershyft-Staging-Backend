@@ -130,10 +130,12 @@ def build_steps(journey: dict[str, Any], events: dict[str, Any], facts: dict[str
 
 
 def journey_status(steps: list[dict[str, Any]]) -> str:
-    if steps and steps[-1]["state"] == STEP_COMPLETED:
-        return JOURNEY_COMPLETED
+    # A failure anywhere wins, and the journey is completed only when every step is:
+    # a closed engagement with no Bio AI report or a failed payment is not "completed".
     if any(s["state"] == STEP_FAILED for s in steps):
         return JOURNEY_NEEDS_ATTENTION
+    if steps and all(s["state"] == STEP_COMPLETED for s in steps):
+        return JOURNEY_COMPLETED
     if any(s["done"] > 0 for s in steps):
         return JOURNEY_IN_PROGRESS
     return JOURNEY_NOT_STARTED

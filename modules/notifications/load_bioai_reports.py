@@ -112,6 +112,11 @@ def _has_registered_bio_ai_pdf_url(report_url: Any) -> bool:
     return True
 
 
+def is_registered_bio_ai_pdf_url(report_url: Any) -> bool:
+    """Public check used by journey/user views: the Bio AI PDF is ready to share."""
+    return _has_registered_bio_ai_pdf_url(report_url)
+
+
 def _bioai_report_data_complete(reports: Any, report_url: Any) -> bool:
     return _has_usable_reports(reports) and _has_registered_bio_ai_pdf_url(report_url)
 

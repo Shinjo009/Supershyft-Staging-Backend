@@ -13,6 +13,7 @@ from modules.assessments.repository import AssessmentsRepository
 from modules.engagements.blood_bookings_repository import blood_bookings_to_api_list
 from modules.engagements.models import Engagement, EngagementParticipant, ParticipantBloodBooking
 from modules.experts.models import ConsultationBooking
+from modules.notifications.load_bioai_reports import is_registered_bio_ai_pdf_url
 from modules.notifications.models import NotificationService
 from modules.notifications.repository import NotificationsRepository
 from modules.payments.models import Booking, Payment
@@ -187,7 +188,8 @@ class ParticipantJourneyService:
             )
             type_code = (getattr(package, "assessment_type_code", None) or "").strip()
             has_report_url = bool((ihr.report_url or "").strip()) if ihr else False
-            has_bio = has_report_url and type_code in ("1", "2")
+            # Only a registered PDF counts; a temporary MetSights URL is not ready to share.
+            has_bio = bool(ihr and is_registered_bio_ai_pdf_url(ihr.report_url)) and type_code in ("1", "2")
             has_fitprint = has_report_url and type_code == "7"
             record_id = (instance.metsights_record_id or "").strip()
             bio_ai_report_available = has_bio or (type_code in ("1", "2") and bool(record_id))

@@ -27,6 +27,7 @@ from modules.engagements.models import (
     ParticipantBloodBooking,
 )
 from modules.experts.models import ConsultationBooking
+from modules.notifications.load_bioai_reports import is_registered_bio_ai_pdf_url
 from modules.notifications.models import Notification, NotificationService
 from modules.organizations.models import Organization
 from modules.payments.models import Booking, Payment
@@ -315,10 +316,9 @@ class UserJourneyService:
 
         ihr = await self._health_report(db, primary_inst)
         f["bioai_json"] = Fact(done=bool(ihr and ihr.reports), at=ihr.created_at if ihr and ihr.reports else None)
-        f["bioai_pdf"] = Fact(
-            done=bool(ihr and _text(ihr.report_url)),
-            at=ihr.report_received_at if ihr and _text(ihr.report_url) else None,
-        )
+        # A temporary MetSights-hosted PDF URL is not "ready": the loader still has to register it.
+        pdf_ready = bool(ihr and is_registered_bio_ai_pdf_url(ihr.report_url))
+        f["bioai_pdf"] = Fact(done=pdf_ready, at=ihr.report_received_at if pdf_ready else None)
 
         # VIFC
         f["vifc_booking_created"] = Fact(done=True)

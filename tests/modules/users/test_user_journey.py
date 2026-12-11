@@ -165,6 +165,23 @@ def test_engine_completed_when_completion_step_done():
     assert j["status"] == "completed"
 
 
+def test_engine_completion_step_alone_is_not_completed():
+    # JRN-1: a closed engagement (Completion done) with earlier steps unfinished is still in progress.
+    facts = {"a": Fact(done=True), "b": Fact(done=True), "z": Fact(done=True)}
+    j = build_journey(_mini_config(), "k", facts)
+    assert j["steps"][-1]["state"] == "completed"
+    assert j["status"] == "in_progress"
+
+
+def test_engine_failed_step_beats_completion():
+    # JRN-1: a failed step (e.g. payment) needs attention even after the engagement closed.
+    facts = {k: Fact(done=True) for k in "abdz"}
+    facts["c"] = Fact(failed=True, reason="payment failed")
+    j = build_journey(_mini_config(), "k", facts)
+    assert j["steps"][-1]["state"] == "completed"
+    assert j["status"] == "needs_attention"
+
+
 def test_engine_right_side_by_kind():
     cfg = _mini_config()
     steps = build_steps(cfg["journeys"]["k"], cfg["events"], {
@@ -385,9 +402,18 @@ async def test_bioai_with_consultation_journey_step_by_step(async_client, test_d
         {"t": T0 + timedelta(days=3), "p": participant.engagement_participant_id})
     db.add(AssessmentCategoryProgress(assessment_instance_id=960101, category_id=bp, status="complete",
                                       is_submitted=True, completed_at=T0 + timedelta(days=3, minutes=2)))
-    db.add(IndividualHealthReport(user_id=uid, engagement_id=eid, assessment_instance_id=960101,
-                                  reports={"score": 82}, report_url="https://reports.example.com/bio.pdf",
-                                  report_received_at=T0 + timedelta(days=4)))
+    ihr = IndividualHealthReport(user_id=uid, engagement_id=eid, assessment_instance_id=960101,
+                                 reports={"score": 82},
+                                 report_url="https://storages.metsights.com/reports/ABC_User_MHR.pdf",
+                                 report_received_at=T0 + timedelta(days=4))
+    db.add(ihr)
+    await db.commit()
+    # JRN-2: a temporary MetSights PDF URL is not a ready Bio AI PDF.
+    eng, _ = await _journey(async_client, uid, eid)
+    assert _line(eng, "bioai_json")["state"] == "done"
+    assert _line(eng, "bioai_pdf")["state"] == "pending"
+
+    ihr.report_url = "https://reports.example.com/bio.pdf"
     await db.commit()
     eng, _ = await _journey(async_client, uid, eid)
     assert _line(eng, "blood_report_loaded")["text"] == "Blood report loaded from Healthians"

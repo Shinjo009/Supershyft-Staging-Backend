@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from core.config import settings
 from core.security import create_jwt_token
@@ -225,6 +225,15 @@ async def test_participant_journey_summary_returns_instance_and_counts(async_cli
     assert q["categories_touched"] == 1
     assert row["has_blood_report_url"] is True
     assert row["has_bio_ai_report_url"] is True
+
+    # JRN-2: a temporary MetSights-hosted PDF is not a ready Bio AI report.
+    await test_db_session.execute(
+        text("update individual_health_report set report_url = :u where report_id = 9611"),
+        {"u": "https://storages.metsights.com/reports/ABC_User_MHR.pdf"},
+    )
+    await test_db_session.commit()
+    response = await async_client.get("/users/9611/participant-journey", headers=_auth_header(9610))
+    assert response.json()["data"]["instances"][0]["has_bio_ai_report_url"] is False
 
 
 @pytest.mark.asyncio
