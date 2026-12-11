@@ -30,6 +30,7 @@ class SendOtpResponse(BaseModel):
     channels: list[OtpChannel]
     phone: str | None = None
     email: EmailStr | None = None
+    is_privacypolicy_termsandconditions_consent_captured: bool
 
 
 ResendOtpVia = Literal["email", "whatsapp"]
@@ -54,11 +55,14 @@ class ResendOtpResponse(BaseModel):
     channels: list[OtpChannel]
     phone: str | None = None
     email: EmailStr | None = None
+    is_privacypolicy_termsandconditions_consent_captured: bool
 
 
 def build_otp_delivery_response(
     session_id: int,
     deliveries: Sequence[object],
+    *,
+    is_privacypolicy_termsandconditions_consent_captured: bool = False,
 ) -> dict[str, object]:
     """Build send/resend OTP response payload from dispatched deliveries."""
     channels: list[OtpChannel] = []
@@ -78,6 +82,9 @@ def build_otp_delivery_response(
         "channels": channels,
         "phone": phone,
         "email": email,
+        "is_privacypolicy_termsandconditions_consent_captured": bool(
+            is_privacypolicy_termsandconditions_consent_captured
+        ),
     }
 
 
@@ -85,6 +92,7 @@ class VerifyOtpRequest(BaseModel):
     phone: OptionalPhoneStr = None
     email: EmailStr | None = Field(default=None, max_length=254)
     otp: OtpCode
+    privacypolicy_termsandconditions_consent: Literal[True] | None = None
 
     @model_validator(mode="after")
     def exactly_one_identifier(self) -> VerifyOtpRequest:

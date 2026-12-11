@@ -13,6 +13,7 @@ from core.config import settings
 @pytest.mark.asyncio
 async def test_public_onboard_requires_blood_fields(async_client, test_db_session):
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "A",
         "last_name": "B",
@@ -60,6 +61,7 @@ async def test_public_onboard_vifc_allows_missing_blood_fields(async_client, tes
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 22,
         "first_name": "Vifc",
         "last_name": "User",
@@ -208,6 +210,7 @@ async def test_public_onboard_overwrites_existing_profile_fields(async_client, t
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "NewFirst",
         "last_name": "NewLast",
@@ -296,6 +299,7 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "C",
         "last_name": "D",
@@ -412,6 +416,7 @@ async def test_engagement_onboard_attaches_by_engagement_code(async_client, test
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "E",
         "last_name": "F",
@@ -514,6 +519,7 @@ async def test_engagement_onboard_reuses_user_when_phone_format_differs(async_cl
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Format",
         "last_name": "User",
@@ -573,6 +579,7 @@ async def test_engagement_onboard_prefers_payload_referred_by(async_client, test
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Payload",
         "phone": "6666666666",
@@ -642,6 +649,7 @@ async def test_engagement_onboard_overwrites_existing_address_fields(async_clien
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Existing",
         "phone": "7777777777",
@@ -726,6 +734,7 @@ async def test_public_onboard_persists_address_on_user_engagement_and_participan
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 31,
         "first_name": "Addr",
         "last_name": "User",
@@ -815,6 +824,7 @@ async def test_engagement_onboard_overwrites_existing_age_and_email(async_client
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 35,
         "first_name": "Renamed",
         "phone": "7777777778",
@@ -877,6 +887,7 @@ async def test_engagement_onboard_rejects_email_on_own_sub_profile(async_client,
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 41,
         "first_name": "Primary",
         "phone": "7777777779",
@@ -945,6 +956,7 @@ async def test_engagement_onboard_email_owned_by_unrelated_user_returns_409(asyn
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 31,
         "first_name": "PhoneUser",
         "phone": "7777777780",
@@ -996,6 +1008,7 @@ async def test_engagement_onboard_requires_active_engagement(async_client, test_
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "G",
         "phone": "5555555555",
@@ -1088,6 +1101,7 @@ async def test_public_onboard_uses_platform_settings_package_ids(async_client, t
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "B2C",
         "last_name": "Cfg",
@@ -1209,6 +1223,7 @@ async def test_public_onboard_uses_engagement_type_and_its_defaults(async_client
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Blood",
         "last_name": "Test",
@@ -1291,6 +1306,7 @@ async def test_public_onboard_diagnostic_package_id_overrides_platform_default(a
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Override",
         "phone": "4444444401",
@@ -1362,6 +1378,7 @@ async def test_public_onboard_omitted_diagnostic_package_id_uses_platform_defaul
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "DefaultPkg",
         "phone": "4444444402",
@@ -1430,6 +1447,7 @@ async def test_public_onboard_rejects_inactive_diagnostic_package_id(async_clien
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "BadPkg",
         "phone": "4444444403",
@@ -1463,6 +1481,7 @@ async def test_public_onboard_rejects_unknown_engagement_type(async_client, test
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Bad",
         "phone": "4444444499",
@@ -1501,6 +1520,7 @@ async def test_public_onboard_rejects_inactive_engagement_type(async_client, tes
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Inactive",
         "phone": "4444444488",
@@ -1534,6 +1554,7 @@ async def test_public_onboard_fails_when_fallback_packages_inactive(async_client
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "X",
         "phone": "4444444445",
@@ -1577,6 +1598,7 @@ async def test_engagement_onboard_rejects_invalid_department_slug(async_client, 
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Bad",
         "phone": "5555555555",
@@ -1613,6 +1635,7 @@ async def test_engagement_onboard_rejects_department_without_organization(async_
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "NoOrg",
         "phone": "5555555556",
@@ -1659,6 +1682,7 @@ async def test_engagement_onboard_me_returns_tokens_and_logs_in(async_client, te
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Me",
         "last_name": "User",
@@ -1728,6 +1752,7 @@ async def test_engagement_onboard_me_invalid_engagement_code_issues_no_tokens(
     async_client, test_db_session
 ):
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Bad",
         "phone": "7777777772",
@@ -1772,6 +1797,7 @@ async def test_engagement_onboard_me_inactive_engagement_issues_no_tokens(
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Inactive",
         "phone": "7777777773",
@@ -1838,6 +1864,7 @@ async def test_engagement_onboard_rejects_same_camp_no_across_engagements(
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Same",
         "last_name": "Camp",
@@ -1948,6 +1975,7 @@ async def test_engagement_onboard_allows_b2c_null_camp_across_engagements(
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 32,
         "first_name": "B2C",
         "last_name": "User",
@@ -1992,6 +2020,7 @@ async def test_engagement_onboard_same_engagement_still_already_enrolled(
     await test_db_session.commit()
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 29,
         "first_name": "Dup",
         "last_name": "Eng",
@@ -2076,6 +2105,7 @@ async def test_engagement_onboard_logs_metsights_integration_sync(async_client, 
     monkeypatch.setattr("modules.metsights.client.MetsightsClient.create_profile_record", _fake_create_record)
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Mets",
         "last_name": "Onboard",
@@ -2195,6 +2225,7 @@ async def test_engagement_onboard_commits_before_metsights_sync_log(
     monkeypatch.setattr("modules.metsights.client.MetsightsClient.create_profile_record", _fake_create_record)
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Mets",
         "last_name": "Commit",
@@ -2213,3 +2244,149 @@ async def test_engagement_onboard_commits_before_metsights_sync_log(
     assert "metsights_sync_log" in call_order
     first_log_idx = call_order.index("metsights_sync_log")
     assert any(call_order[i] == "release" for i in range(first_log_idx))
+
+
+async def _seed_packages_for_consent_onboard(test_db_session) -> None:
+    await test_db_session.execute(
+        text(
+            "INSERT INTO assessment_packages (package_id, package_code, display_name, status) "
+            "VALUES (1, 'PK1', 'Package', 1) ON CONFLICT (package_id) DO NOTHING"
+        )
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO diagnostic_package "
+            "(diagnostic_package_id, reference_id, package_name, diagnostic_provider, status, price, external_package_code) "
+            "VALUES (6, 'REF-H6', 'Healthians Package', 'healthians', 1, 500, '101') "
+            "ON CONFLICT (diagnostic_package_id) DO UPDATE SET "
+            "diagnostic_provider = EXCLUDED.diagnostic_provider, "
+            "external_package_code = EXCLUDED.external_package_code, status = EXCLUDED.status"
+        )
+    )
+    by_type = {
+        "bio_ai": {
+            "assessment_package_id": 1,
+            "diagnostic_package_id": 6,
+            "blood_collection_type": "home_collection",
+            "create_profile_on_metsights": False,
+            "enroll_for_fitprint_full": False,
+        },
+    }
+    await test_db_session.execute(
+        text(
+            "INSERT INTO platform_settings "
+            "(settings_id, b2c_default_assessment_package_id, b2c_default_diagnostic_package_id, "
+            "b2c_default_engagement_type, b2c_default_blood_collection_type, "
+            "b2c_default_create_profile_on_metsights, b2c_default_enroll_for_fitprint_full, "
+            "b2c_onboarding_by_engagement_type) "
+            "VALUES (1, 1, 6, 'bio_ai', 'home_collection', false, false, CAST(:by_type AS jsonb)) "
+            "ON CONFLICT (settings_id) DO UPDATE SET "
+            "b2c_default_assessment_package_id = EXCLUDED.b2c_default_assessment_package_id, "
+            "b2c_default_diagnostic_package_id = EXCLUDED.b2c_default_diagnostic_package_id, "
+            "b2c_default_create_profile_on_metsights = EXCLUDED.b2c_default_create_profile_on_metsights, "
+            "b2c_default_enroll_for_fitprint_full = EXCLUDED.b2c_default_enroll_for_fitprint_full, "
+            "b2c_onboarding_by_engagement_type = EXCLUDED.b2c_onboarding_by_engagement_type"
+        ),
+        {"by_type": json.dumps(by_type)},
+    )
+    await test_db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_omits_consent_stores_null(async_client, test_db_session):
+    await _seed_packages_for_consent_onboard(test_db_session)
+
+    payload = {
+        "age": 30,
+        "first_name": "Consent",
+        "last_name": "Omit",
+        "email": "consent.omit@example.com",
+        "phone": "9100000001",
+        "gender": "male",
+        "city": "Mumbai",
+        "engagement_type": "bio_ai",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 200, response.text
+    user_id = response.json()["data"]["user_id"]
+
+    row = (
+        await test_db_session.execute(
+            text(
+                "SELECT privacypolicy_termsandconditions_consent FROM users WHERE user_id = :uid"
+            ),
+            {"uid": user_id},
+        )
+    ).first()
+    assert row is not None
+    assert row.privacypolicy_termsandconditions_consent is None
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_consent_true_stores_true(async_client, test_db_session):
+    await _seed_packages_for_consent_onboard(test_db_session)
+
+    payload = {
+        "privacypolicy_termsandconditions_consent": True,
+        "age": 30,
+        "first_name": "Consent",
+        "last_name": "True",
+        "email": "consent.true@example.com",
+        "phone": "9100000002",
+        "gender": "female",
+        "city": "Mumbai",
+        "engagement_type": "bio_ai",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 200, response.text
+    user_id = response.json()["data"]["user_id"]
+
+    row = (
+        await test_db_session.execute(
+            text(
+                "SELECT privacypolicy_termsandconditions_consent FROM users WHERE user_id = :uid"
+            ),
+            {"uid": user_id},
+        )
+    ).first()
+    assert row is not None
+    assert row.privacypolicy_termsandconditions_consent is True
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_consent_false_rejected(async_client, test_db_session):
+    await _seed_packages_for_consent_onboard(test_db_session)
+
+    payload = {
+        "privacypolicy_termsandconditions_consent": False,
+        "age": 30,
+        "first_name": "Consent",
+        "last_name": "False",
+        "email": "consent.false@example.com",
+        "phone": "9100000003",
+        "gender": "male",
+        "city": "Mumbai",
+        "engagement_type": "bio_ai",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert body.get("error_code") == "INVALID_INPUT"
+    assert "privacypolicy_termsandconditions_consent" in body.get("message", "")
+
+    row = (
+        await test_db_session.execute(
+            text("SELECT user_id FROM users WHERE email = :email"),
+            {"email": "consent.false@example.com"},
+        )
+    ).first()
+    assert row is None

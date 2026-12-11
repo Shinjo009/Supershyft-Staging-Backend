@@ -39,6 +39,9 @@ from modules.users.age_policy import MAXIMUM_ACCOUNT_AGE, MINIMUM_ACCOUNT_AGE, M
 
 _ALLOWED_DIET_PREFERENCES = {"veg", "non_veg", "vegan", "jain", "eggetarian", "keto"}
 
+# Consent may be True or omitted/null; False is rejected at the schema layer.
+ConsentTrueOrNull = Literal[True] | None
+
 
 def _validate_new_user_age(v: int) -> int:
     if v < MINIMUM_ACCOUNT_AGE or v > MAXIMUM_ACCOUNT_AGE:
@@ -221,6 +224,7 @@ class SubProfileCreate(BaseModel):
     phone: OptionalPhoneStr = None
     email: Optional[EmailStr] = None
     city: OptionalCityStateCountry = None
+    privacypolicy_termsandconditions_consent: ConsentTrueOrNull = None
 
     @validator("age")
     def age_must_be_valid(cls, v):
@@ -357,6 +361,7 @@ class PublicUserOnboardRequest(BaseModel):
 
     # Optional: category_key -> { responses: [{ question_id, answer }, ...] }
     questionnaire: Optional[dict[str, OnboardCategoryQuestionnaire]] = None
+    privacypolicy_termsandconditions_consent: ConsentTrueOrNull = None
 
     @model_validator(mode="after")
     def require_personal_fields_without_user_id(self):
@@ -429,6 +434,7 @@ class EngagementUserOnboardRequest(BaseModel):
     city: OptionalCityStateCountry = None
     state: OptionalCityStateCountry = None
     country: OptionalCityStateCountry = None
+    privacypolicy_termsandconditions_consent: ConsentTrueOrNull = None
 
     referred_by: OptionalEngagementCode = None
 
@@ -557,6 +563,7 @@ class FamilyOnboardStartRequest(BaseModel):
     booker: FamilyOnboardBookerPayload
     members: list[FamilyOnboardMemberPayload] = Field(..., min_length=1, max_length=10)
     discount_code: str | None = Field(default=None, max_length=64)
+    privacypolicy_termsandconditions_consent: ConsentTrueOrNull = None
 
     @model_validator(mode="after")
     def unique_member_phones(self):
@@ -622,6 +629,7 @@ class VifcQuickStartRequest(BaseModel):
     city: OptionalCityStateCountry = None
     state: OptionalCityStateCountry = None
     country: OptionalCityStateCountry = None
+    privacypolicy_termsandconditions_consent: ConsentTrueOrNull = None
 
     questionnaire: Optional[dict[str, OnboardCategoryQuestionnaire]] = None
 
@@ -690,6 +698,7 @@ class EmployeeCreateUserRequest(BaseModel):
     referred_by: OptionalEngagementCode = None
     is_participant: Optional[bool] = None
     status: StatusStr | None = "active"
+    privacypolicy_termsandconditions_consent: ConsentTrueOrNull = None
 
     @validator("age", pre=True)
     def normalize_optional_age(cls, v):

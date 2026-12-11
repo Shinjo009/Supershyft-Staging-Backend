@@ -35,7 +35,7 @@ async def send_otp(
     db: AsyncSession = Depends(get_db),
     auth_service: AuthService = Depends(get_auth_service),
 ):
-    session_id, delivery = await auth_service.send_otp(
+    session_id, delivery, consent_captured = await auth_service.send_otp(
         db,
         phone=payload.phone,
         email=payload.email,
@@ -58,7 +58,11 @@ async def send_otp(
             await db.commit()
 
     return success_response(
-        build_otp_delivery_response(session_id, [delivery] if delivery is not None else [])
+        build_otp_delivery_response(
+            session_id,
+            [delivery] if delivery is not None else [],
+            is_privacypolicy_termsandconditions_consent_captured=consent_captured,
+        )
     )
 
 
@@ -70,7 +74,7 @@ async def resend_otp(
     db: AsyncSession = Depends(get_db),
     auth_service: AuthService = Depends(get_auth_service),
 ):
-    session_id, deliveries = await auth_service.resend_otp(
+    session_id, deliveries, consent_captured = await auth_service.resend_otp(
         db,
         phone=payload.phone,
         email=payload.email,
@@ -92,7 +96,13 @@ async def resend_otp(
         if not get_delivery_scheduler().defer_enabled:
             await db.commit()
 
-    return success_response(build_otp_delivery_response(session_id, deliveries))
+    return success_response(
+        build_otp_delivery_response(
+            session_id,
+            deliveries,
+            is_privacypolicy_termsandconditions_consent_captured=consent_captured,
+        )
+    )
 
 
 @router.post("/verify-otp")
@@ -111,6 +121,7 @@ async def verify_otp(
         ip_address=get_client_ip(request),
         user_agent=request.headers.get("User-Agent", "unknown"),
         endpoint=str(request.url.path),
+        privacypolicy_termsandconditions_consent=payload.privacypolicy_termsandconditions_consent,
     )
     await db.commit()
     return success_response(

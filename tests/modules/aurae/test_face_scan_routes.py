@@ -372,6 +372,7 @@ async def test_vifc_quick_start_returns_link(async_client, test_db_session, monk
     monkeypatch.setattr(aurae_client, "onboard_user", _fake_onboard)
 
     payload = {
+        "privacypolicy_termsandconditions_consent": True,
         "age": 28,
         "first_name": "Quick",
         "last_name": "Start",

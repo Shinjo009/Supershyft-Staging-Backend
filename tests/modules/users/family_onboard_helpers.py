@@ -282,6 +282,7 @@ def family_onboard_start_payload(
             }
         )
     return {
+        "privacypolicy_termsandconditions_consent": True,
         "booker": {
             "name": "Adi Kumar",
             "phone": booker_phone,
