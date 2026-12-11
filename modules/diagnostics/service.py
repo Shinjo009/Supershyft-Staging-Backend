@@ -108,6 +108,13 @@ _ALLOWED_CHIP_FOR = {e.value for e in FilterChipForSchema}
 _ALLOWED_PACKAGE_FOR = {e.value for e in PackageForType}
 _ALLOWED_TEST_GROUP_PACKAGE_FOR = {e.value for e in TestGroupPackageForType}
 _PACKAGE_FOR_IN_PACKAGE = frozenset({"package", "both"})
+# Canonical provider values for duplicate (matches admin create-form options).
+_DUPLICATE_PROVIDER_CANONICAL = {
+    "healthians": "Healthians",
+    "orange_health": "orange_health",
+    "redcliffe": "redcliffe",
+}
+_DUPLICATE_PROVIDER_ORDER = ("Healthians", "orange_health", "redcliffe")
 
 
 def _discount_percent(price: float | None, original_price: float | None) -> int | None:
@@ -1749,18 +1756,45 @@ class DiagnosticsService:
         )
         return await self._package_response_with_test_count(db, updated)
 
+    def _normalize_duplicate_providers(self, providers: list[str]) -> list[str]:
+        """Validate and canonicalize providers; order by Healthians → Orange → Redcliffe."""
+        if not providers:
+            raise AppError(
+                status_code=400,
+                error_code="INVALID_INPUT",
+                message="Select at least one provider",
+            )
+        selected: set[str] = set()
+        for raw in providers:
+            key = (raw or "").strip().lower()
+            canonical = _DUPLICATE_PROVIDER_CANONICAL.get(key)
+            if canonical is None:
+                raise AppError(
+                    status_code=400,
+                    error_code="INVALID_INPUT",
+                    message=f"Unsupported provider: {raw}",
+                )
+            selected.add(canonical)
+        return [p for p in _DUPLICATE_PROVIDER_ORDER if p in selected]
+
     async def duplicate_package(
         self,
         db,
         *,
         employee: EmployeeContext,
         package_id: int,
+        providers: list[str],
         ip_address: str,
         user_agent: str,
         endpoint: str,
     ) -> DiagnosticPackageResponse:
         self._ensure_employee_access(employee)
-        duplicated = await self._repository.duplicate_package(db, package_id=package_id)
+        canonical_providers = self._normalize_duplicate_providers(providers)
+        duplicated = await self._repository.duplicate_package(
+            db,
+            package_id=package_id,
+            providers=canonical_providers,
+        )
         if duplicated is None:
             raise AppError(status_code=404, error_code="DIAGNOSTIC_PACKAGE_NOT_FOUND", message="Package does not exist")
 

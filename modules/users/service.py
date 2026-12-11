@@ -229,7 +229,18 @@ async def _resolve_consultation_from_pkg(
     db: AsyncSession,
     diagnostic_package_id: int | None,
     base_type_code: str,
+    *,
+    upgrade_engagement_type: bool = True,
 ) -> tuple[int | None, dict[str, bool] | None]:
+    """Resolve engagement type id + package consultations.
+
+    When ``upgrade_engagement_type`` is True (booking flows), a package with any
+    complementary consultation upgrades ``bio_ai`` → ``bio_ai_with_consultation``
+    (and the blood_test equivalent).
+
+    When False (admin/public onboard), keep the explicitly selected ``base_type_code``.
+    Package consultations are attached only if that type already includes consultation.
+    """
     base_type_id = await _resolve_engagement_type_id(db, base_type_code)
     if diagnostic_package_id is None:
         return base_type_id, None
@@ -239,10 +250,19 @@ async def _resolve_consultation_from_pkg(
     cc = pkg.complementary_consultation
     if not cc or not isinstance(cc, dict):
         return base_type_id, None
-    has_any = any(v is True for v in cc.values())
+    # Accept true / 1 / "true" — packages may store mixed JSON shapes.
+    has_any = any(
+        v is True or v == 1 or str(v).strip().lower() in {"true", "1", "yes"}
+        for v in cc.values()
+    )
     if not has_any:
         return base_type_id, None
-    new_code = _WITH_CONSULTATION_CODE_MAP.get(base_type_code, base_type_code)
+    normalized = (base_type_code or "").strip().lower()
+    if not upgrade_engagement_type:
+        if normalized in set(_WITH_CONSULTATION_CODE_MAP.values()):
+            return base_type_id, cc
+        return base_type_id, None
+    new_code = _WITH_CONSULTATION_CODE_MAP.get(normalized, base_type_code)
     new_type_id = await _resolve_engagement_type_id(db, new_code)
     return new_type_id or base_type_id, cc
 
@@ -2897,9 +2917,14 @@ class UsersService:
         )
 
         # Create a new engagement for this user.
-        # B2C engagements auto-assign default camp crew from ops camp crew / expert camp crew.
+        # B2C engagements auto-assign default onboarding assistants from platform settings.
+        # Keep the selected engagement_type (e.g. bio_ai stays bio_ai even if the
+        # diagnostic package has complementary consultations).
         resolved_type_id, resolved_consultations = await _resolve_consultation_from_pkg(
-            db, diagnostic_package_id, engagement_type_code,
+            db,
+            diagnostic_package_id,
+            engagement_type_code,
+            upgrade_engagement_type=False,
         )
 
         from modules.engagements.enums import BloodCollectionType
@@ -2964,21 +2989,15 @@ class UsersService:
             ),
         )
         from modules.engagements.enums import EngagementPaymentType
-
-        if engagement.payment_type != EngagementPaymentType.paid_by_patient:
-            logger.warning(
-                "public_onboard forcing paid_by_patient (was %s) for user_id=%s",
-                engagement.payment_type,
-                user.user_id,
-            )
-            engagement.payment_type = EngagementPaymentType.paid_by_patient
-            db.add(engagement)
-            await db.flush()
+        from modules.engagements.participant_eligibility import engagement_payment_type_value
 
         consultations = _validate_requested_consultations(
             payload.consultations,
             engagement.consultations,
         )
+
+        payment_type = engagement_payment_type_value(engagement)
+        requires_payment = payment_type == EngagementPaymentType.paid_by_patient.value
 
         slot_start = (
             self._parse_time_slot(payload.blood_collection_time_slot)
@@ -2995,7 +3014,7 @@ class UsersService:
             participant_department=payload.participant_department,
             participant_blood_group=payload.participant_blood_group,
             consultations=consultations,
-            paid=False,
+            paid=False if requires_payment else True,
         )
         if is_home_blood_collection(engagement):
             if onboard_payload_has_address(payload):
@@ -3005,24 +3024,17 @@ class UsersService:
         db.add(time_slot)
         await db.flush()
 
-        assessment_instance = None
         if self._assessments_service is None:
             raise RuntimeError("Assessments service is required")
-        await self._engagements_service.ensure_assessment_instances_for_participant(
-            db,
-            engagement=engagement,
-            user_id=user.user_id,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            endpoint=endpoint,
-            require_paid=False,
-        )
+        # Always assign the local default assessment instance (even when unpaid).
+        # Metsights record creation is gated on paid below.
+        assessment_instance = None
         if engagement.assessment_package_id is not None:
             assessment_instance = await self._assessments_service.ensure_instance_assigned(
                 db,
                 user_id=user.user_id,
                 engagement_id=engagement.engagement_id,
-                package_id=engagement.assessment_package_id,
+                package_id=int(engagement.assessment_package_id),
                 ip_address=ip_address,
                 user_agent=user_agent,
                 endpoint=endpoint,
@@ -3097,7 +3109,7 @@ class UsersService:
                     str(exc),
                 )
 
-        # Create the primary Metsights record when paid and user has a profile.
+        # Create the primary Metsights record only when the participant is paid.
         if (
             participant_paid
             and profile_id
@@ -3177,9 +3189,7 @@ class UsersService:
             engagement_code=engagement.engagement_code,
             engagement_participant_id=time_slot.engagement_participant_id,
             assessment_instance_id=(
-                int(assessment_instance.assessment_instance_id)
-                if assessment_instance is not None
-                else None
+                int(assessment_instance.assessment_instance_id) if assessment_instance is not None else None
             ),
             metsights_record_id=mid,
         )
@@ -4239,7 +4249,10 @@ class UsersService:
             )
 
             resolved_type_id, resolved_consultations = await _resolve_consultation_from_pkg(
-                db, diagnostic_package_id, engagement_type_code,
+                db,
+                diagnostic_package_id,
+                engagement_type_code,
+                upgrade_engagement_type=False,
             )
 
             from modules.engagements.enums import BloodCollectionType

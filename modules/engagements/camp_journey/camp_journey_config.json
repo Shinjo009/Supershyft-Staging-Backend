@@ -1,0 +1,169 @@
+{
+  "version": 2,
+  "applies_to": {
+    "organization_required": true,
+    "blood_collection_type": "camp_collection"
+  },
+  "engagement_types": {
+    "bio_ai": { "bio_ai": true, "consultation": false },
+    "bio_ai_with_consultation": { "bio_ai": true, "consultation": true },
+    "blood_test": { "bio_ai": false, "consultation": false },
+    "blood_test_with_consultation": { "bio_ai": false, "consultation": true }
+  },
+  "display": {
+    "show_percentage": false,
+    "needs_attention_step": "closure"
+  },
+  "steps": [
+    {
+      "key": "setup",
+      "name": "Setup",
+      "subtitle": "Created {engagement.created_day}",
+      "lines": [
+        { "key": "organization", "kind": "fact", "metric": "org.name",
+          "text": "Organization linked: {org.name}", "pending_text": "Organization not linked",
+          "sub": "Industry: {org.industry}" },
+        { "key": "engagement_created", "kind": "fact", "metric": "engagement.created_at", "right": "time",
+          "text": "Engagement created: {engagement.code}, camp no {engagement.camp_no}",
+          "pending_text": "Engagement created: {engagement.code}" },
+        { "key": "venue", "kind": "fact", "metric": "engagement.city",
+          "text": "Venue: {engagement.city}", "pending_text": "Venue not set", "sub": "{engagement.address}" },
+        { "key": "camp_dates", "kind": "fact", "metric": "engagement.end_date",
+          "text": "Camp dates: {engagement.start_date} to {engagement.end_date}", "pending_text": "Camp dates not set" },
+        { "key": "engagement_type", "kind": "fact", "metric": "engagement.type_name",
+          "text": "{engagement.type_name}, {engagement.payment_label}" },
+        { "key": "consultation_mode", "kind": "fact", "requires": ["consultation"], "metric": "engagement.consultation_label",
+          "text": "Consultation: {engagement.consultation_label}", "pending_text": "Consultation mode not set" },
+        { "key": "assessment_package", "kind": "fact", "metric": "assessment.package_name",
+          "text": "Assessment: {assessment.package_name}", "pending_text": "Assessment package not set",
+          "sub": "FitPrint Full {flags.fitprint} · MetSights profiles {flags.metsights_profiles} · Copy previous answers {flags.copy_previous}" },
+        { "key": "diagnostic_package", "kind": "fact", "metric": "diagnostic.package_label",
+          "text": "Diagnostic package: {diagnostic.package_label}", "pending_text": "Diagnostic package not set" },
+        { "key": "collection_slots", "kind": "fact", "metric": "slots.collection_days",
+          "text": "Collection slots: {slots.collection_days}", "pending_text": "Collection slots not set",
+          "sub": "{slots.collection_rooms} · {slots.collection_hours}" },
+        { "key": "consultation_slots", "kind": "fact", "requires": ["consultation"], "metric": "slots.consultation_days",
+          "text": "Consultation slots: {slots.consultation_days}", "pending_text": "Consultation slots not set",
+          "sub": "{slots.consultation_rooms} · {slots.consultation_hours}" }
+      ]
+    },
+    {
+      "key": "team",
+      "name": "Team & Alerts",
+      "subtitle": "{team.total} assigned",
+      "lines": [
+        { "key": "ops_staff", "kind": "fact", "metric": "team.ops_staff",
+          "text": "Ops staff assigned: {team.ops_staff}", "pending_text": "No ops staff assigned" },
+        { "key": "phlebos", "kind": "fact", "metric": "team.phlebos",
+          "text": "Phlebos assigned: {team.phlebos}", "pending_text": "No phlebos assigned" },
+        { "key": "experts", "kind": "fact", "requires": ["consultation"], "metric": "team.experts",
+          "text": "Experts assigned: {team.experts}", "pending_text": "No experts assigned" }
+      ]
+    },
+    {
+      "key": "registration",
+      "name": "Registration",
+      "subtitle": "{participants.range}",
+      "lines": [
+        { "key": "enrolled", "kind": "fact", "metric": "participants.total", "right": "none",
+          "text": "Participants enrolled: {participants.total}", "pending_text": "No participants enrolled yet",
+          "sub": "First {participants.first_at} · last {participants.last_at}" },
+        { "key": "metsights_profile", "kind": "count", "metric": "participants.with_metsights_profile",
+          "of": "participants.total", "text": "MetSights profile created" },
+        { "key": "primary_assessment", "kind": "count", "metric": "assessments.primary",
+          "of": "participants.total", "text": "Primary assessment assigned ({assessment.package_name})" },
+        { "key": "fitprint_assessment", "kind": "count", "requires": ["fitprint"], "metric": "assessments.fitprint",
+          "of": "participants.total", "text": "FitPrint Full assessment assigned" },
+        { "key": "collection_slot_booked", "kind": "count", "metric": "blood.slot_booked",
+          "of": "participants.total", "text": "Collection slot booked", "sub": "{blood.slots_by_day}" }
+      ]
+    },
+    {
+      "key": "precamp",
+      "name": "Pre-camp",
+      "subtitle": "Messages",
+      "lines": [
+        { "key": "welcome_whatsapp", "kind": "message", "event": "users.onboarded", "channel": "whatsapp",
+          "text": "Welcome on WhatsApp" },
+        { "key": "welcome_email", "kind": "message", "event": "users.onboarded", "channel": "email",
+          "text": "Welcome email" },
+        { "key": "pretest_whatsapp", "kind": "message", "event": "reminders.pretest", "channel": "whatsapp",
+          "text": "Pre-test guidelines on WhatsApp" },
+        { "key": "pretest_email", "kind": "message", "event": "reminders.pretest", "channel": "email",
+          "text": "Pre-test guidelines email" },
+        { "key": "questionnaire_before", "kind": "message", "event": "reminders.questionnaire_before", "channel": "whatsapp",
+          "text": "Questionnaire reminder, day before" },
+        { "key": "booking_guide", "kind": "message", "event": "reminders.booking_guide", "channel": "whatsapp",
+          "text": "Booking guide to phlebos and staff" }
+      ]
+    },
+    {
+      "key": "camp_day",
+      "name": "Camp Day",
+      "subtitle": "{slots.collection_days}",
+      "lines": [
+        { "key": "samples_collected", "kind": "count", "metric": "blood.collected", "of": "participants.total",
+          "text": "Samples collected", "sub": "{blood.collected_by_day}" },
+        { "key": "barcode_recorded", "kind": "count", "metric": "blood.barcode", "of": "blood.collected",
+          "text": "Barcode recorded" },
+        { "key": "questionnaire_complete", "kind": "count", "metric": "questionnaire.complete", "of": "participants.total",
+          "text": "Questionnaire complete",
+          "sub": "{questionnaire.partial} partly done · {questionnaire.not_started} not started" },
+        { "key": "questionnaire_after", "kind": "message", "event": "reminders.questionnaire_after", "channel": "whatsapp",
+          "text": "Questionnaire reminder, day after" }
+      ]
+    },
+    {
+      "key": "reports",
+      "name": "Reports",
+      "subtitle": "{reports.range}",
+      "lines": [
+        { "key": "blood_report_received", "kind": "count", "metric": "blood.report_received", "of": "blood.collected",
+          "text": "Blood report received from lab" },
+        { "key": "blood_report_sent", "kind": "count", "metric": "blood.report_sent", "of": "participants.total",
+          "text": "Blood report sent" },
+        { "key": "bioai_pdf", "kind": "count", "requires": ["bio_ai"], "metric": "bioai.pdf", "of": "blood.collected",
+          "show_total": false, "text": "Bio-AI report PDF generated" },
+        { "key": "bioai_sent", "kind": "count", "requires": ["bio_ai"], "metric": "bioai.report_sent", "of": "participants.total",
+          "text": "Bio-AI sent" }
+      ]
+    },
+    {
+      "key": "consultations",
+      "name": "Consultations",
+      "requires": ["consultation"],
+      "subtitle": "{slots.consultation_days}",
+      "lines": [
+        { "key": "opted_in", "kind": "count", "metric": "consultations.opted_in", "of": "participants.total", "done_when": "any",
+          "text": "Opted in for consultation", "sub": "{engagement.expert_types}" },
+        { "key": "consent_taken", "kind": "count", "metric": "consultations.consent_taken", "of": "consultations.opted_in",
+          "text": "Consent taken" },
+        { "key": "consultation_done", "kind": "count", "metric": "consultations.done", "of": "consultations.opted_in",
+          "text": "Consultation done" },
+        { "key": "summary_written", "kind": "count", "metric": "consultations.summary", "of": "consultations.done",
+          "text": "Consultation summary written" },
+        { "key": "consultation_guide", "kind": "message", "event": "reminders.consultation_guide", "channel": "whatsapp",
+          "text": "Consultation guide to experts" }
+      ]
+    },
+    {
+      "key": "closure",
+      "name": "Closure",
+      "subtitle": "Ends {engagement.end_day}",
+      "lines": [
+        { "key": "end_date_reached", "kind": "date", "metric": "engagement.end_date",
+          "text": "Camp end date reached: {engagement.end_date}", "pending_text": "Camp ends on {engagement.end_date}" }
+      ]
+    }
+  ],
+  "attention": [
+    { "key": "not_collected", "metric": "blood.not_collected", "goto": "camp_day",
+      "text": "Participants without a sample collected" },
+    { "key": "questionnaire_open", "metric": "questionnaire.not_complete", "goto": "camp_day",
+      "text": "Questionnaires not complete" },
+    { "key": "bioai_missing", "requires": ["bio_ai"], "metric": "bioai.missing", "goto": "reports",
+      "text": "Collected but no Bio-AI report yet" },
+    { "key": "consultation_open", "requires": ["consultation"], "metric": "consultations.open", "goto": "consultations",
+      "text": "Opted in but no consultation yet" }
+  ]
+}

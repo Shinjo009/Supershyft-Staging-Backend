@@ -753,6 +753,19 @@ async def get_engagement_progress_report(
     return success_response(data)
 
 
+@router.get("/{engagement_id}/camp-journey")
+async def get_engagement_camp_journey(
+    engagement_id: int,
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+):
+    """Camp Journey tab: config driven steps for a B2B camp engagement (camp_journey_config.json)."""
+    from modules.engagements.camp_journey.service import CampJourneyService
+
+    data = await CampJourneyService().get_camp_journey(db, employee=employee, engagement_id=engagement_id)
+    return success_response(data)
+
+
 @router.get("/{engagement_id}/day-wise-summary")
 async def get_engagement_day_wise_summary(
     engagement_id: int,

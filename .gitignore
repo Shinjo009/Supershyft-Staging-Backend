@@ -223,3 +223,6 @@ supershyft_db_2026-07-28_07-10-57.sql.DS_Store
 
 # macOS Finder metadata
 .DS_Store
+
+# User Journey manual test (scripts/user_journey_manual_test.py) bookkeeping
+scripts/.user_journey_manual_test_state.json

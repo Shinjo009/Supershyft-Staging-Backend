@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError as PydanticValidationError
 from common.validation import (
     AddressText,
     ChecklistText,
+    DiagnosticPackageName,
     ExpertAboutText,
     OptionalParameterKey,
     OptionalPersonName,
@@ -37,6 +38,10 @@ class _OptionalPersonNameModel(BaseModel):
 
 class _SafeDisplayNameModel(BaseModel):
     name: SafeDisplayName
+
+
+class _DiagnosticPackageNameModel(BaseModel):
+    name: DiagnosticPackageName
 
 
 class _SafeTextModel(BaseModel):
@@ -139,6 +144,32 @@ def test_safe_display_name_accepts_valid(value: str):
 def test_safe_display_name_rejects_invalid(value: str):
     with pytest.raises(PydanticValidationError):
         _SafeDisplayNameModel(name=value)
+
+
+# ── DiagnosticPackageName ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "OncoCare ♂",
+        "OncoCare ♂ (Copy)",
+        "OncoCare ♀ duplicate",
+        "Supershyft Core+",
+        "Elite Performance Male (Copy)",
+    ],
+)
+def test_diagnostic_package_name_accepts_gender_symbols_and_copy(value: str):
+    assert _DiagnosticPackageNameModel(name=value).name == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Bad # name", "name@lab", "<script>x</script>"],
+)
+def test_diagnostic_package_name_rejects_invalid(value: str):
+    with pytest.raises(PydanticValidationError):
+        _DiagnosticPackageNameModel(name=value)
 
 
 # ── SafeText ────────────────────────────────────────────────────────────────────

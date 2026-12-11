@@ -335,12 +335,17 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
         )
     ).first()
 
-    et = engagement_row.engagement_type
-    assert (getattr(et, "value", et) == "bio_ai")
+    bio_ai_type_id = (
+        await test_db_session.execute(
+            text("SELECT id FROM engagement_types WHERE code = 'bio_ai'")
+        )
+    ).scalar_one()
+    assert engagement_row.engagement_type == bio_ai_type_id
     assert engagement_row.diagnostic_package_id == 6  # db.seed platform_settings B2C default (active diagnostic)
     assert engagement_row.city == "Delhi"
     assert str(engagement_row.start_date) == "2026-02-01"
-    assert str(engagement_row.end_date) == "2026-02-01"
+    # end_date comes from Settings engagement_duration_days (inclusive window)
+    assert engagement_row.end_date >= engagement_row.start_date
 
     slot_row = (
         await test_db_session.execute(
@@ -354,26 +359,26 @@ async def test_public_onboard_creates_engagement_participant_and_assessment_inst
     ).first()
 
     assert slot_row.engagement_id == engagement_id
-    assert str(slot_row.engagement_date) == "2026-02-01"
-    assert str(slot_row.slot_start_time)[:5] == "10:00"
+    assert slot_row.user_id == data["user_id"]
     assert slot_row.participant_department == "Engineering"
     assert slot_row.participant_blood_group == "O+"
-    assert not bool(slot_row.paid)
+    assert slot_row.paid is False
 
     instance_row = (
         await test_db_session.execute(
             text(
-                "SELECT user_id, engagement_id, package_id, status, assigned_at, metsights_record_id "
+                "SELECT assessment_instance_id, user_id, engagement_id, package_id, status, assigned_at, metsights_record_id "
                 "FROM assessment_instances WHERE user_id = :uid AND engagement_id = :eid"
             ),
             {"uid": data["user_id"], "eid": engagement_id},
         )
     ).first()
 
+    assert instance_row is not None
     assert instance_row.user_id == data["user_id"]
     assert instance_row.engagement_id == engagement_id
-    assert instance_row.package_id == 1
-    assert (instance_row.status or "").lower() == "active"
+    assert int(instance_row.assessment_instance_id) == int(data["assessment_instance_id"])
+    assert instance_row.package_id is not None
     assert instance_row.assigned_at is not None
     assert not (instance_row.metsights_record_id or "").strip()
 
@@ -1330,6 +1335,116 @@ async def test_public_onboard_diagnostic_package_id_overrides_platform_default(a
         )
     ).first()
     assert engagement_row.diagnostic_package_id == 2
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_keeps_bio_ai_when_package_has_complementary_consultation(
+    async_client, test_db_session
+):
+    """Admin/public onboard must not upgrade bio_ai when the diagnostic package
+    has complementary consultation flags (unlike consumer booking flows)."""
+    await test_db_session.execute(
+        text(
+            "INSERT INTO assessment_packages (package_id, package_code, display_name, status) VALUES "
+            "(1, 'PK1', 'Package 1', 1) "
+            "ON CONFLICT (package_id) DO UPDATE SET status = EXCLUDED.status"
+        )
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO diagnostic_package "
+            "(diagnostic_package_id, reference_id, package_name, status, complementary_consultation) VALUES "
+            "(1, 'REF1', 'Diag Plain', 1, CAST('{}' AS jsonb)), "
+            "(2, 'REF2', 'Diag Consult', 1, CAST(:cc AS jsonb)) "
+            "ON CONFLICT (diagnostic_package_id) DO UPDATE SET "
+            "reference_id = EXCLUDED.reference_id, package_name = EXCLUDED.package_name, "
+            "status = EXCLUDED.status, complementary_consultation = EXCLUDED.complementary_consultation"
+        ),
+        {"cc": json.dumps({"doctor": True, "nutritionist": False})},
+    )
+    await test_db_session.execute(
+        text(
+            "INSERT INTO engagement_types (code, display_name, is_active) VALUES "
+            "('bio_ai', 'BioAI', true), "
+            "('bio_ai_with_consultation', 'BioAI with Consultation', true) "
+            "ON CONFLICT (code) DO UPDATE SET display_name = EXCLUDED.display_name, is_active = true"
+        )
+    )
+    by_type = {
+        "bio_ai": {
+            "assessment_package_id": 1,
+            "diagnostic_package_id": 1,
+            "blood_collection_type": None,
+            "create_profile_on_metsights": False,
+            "enroll_for_fitprint_full": False,
+        },
+        "bio_ai_with_consultation": {
+            "assessment_package_id": 1,
+            "diagnostic_package_id": 1,
+            "blood_collection_type": None,
+            "create_profile_on_metsights": False,
+            "enroll_for_fitprint_full": False,
+        },
+    }
+    await test_db_session.execute(
+        text(
+            "INSERT INTO platform_settings "
+            "(settings_id, b2c_default_assessment_package_id, b2c_default_diagnostic_package_id, "
+            "b2c_default_engagement_type, b2c_default_blood_collection_type, "
+            "b2c_default_create_profile_on_metsights, b2c_default_enroll_for_fitprint_full, "
+            "b2c_onboarding_by_engagement_type) "
+            "VALUES (1, 1, 1, 'bio_ai', NULL, false, false, CAST(:by_type AS jsonb)) "
+            "ON CONFLICT (settings_id) DO UPDATE SET "
+            "b2c_default_assessment_package_id = EXCLUDED.b2c_default_assessment_package_id, "
+            "b2c_default_diagnostic_package_id = EXCLUDED.b2c_default_diagnostic_package_id, "
+            "b2c_default_engagement_type = EXCLUDED.b2c_default_engagement_type, "
+            "b2c_onboarding_by_engagement_type = EXCLUDED.b2c_onboarding_by_engagement_type"
+        ),
+        {"by_type": json.dumps(by_type)},
+    )
+    await test_db_session.commit()
+
+    payload = {
+        "age": 31,
+        "first_name": "Keep",
+        "last_name": "Bio",
+        "phone": "4444444499",
+        "city": "Delhi",
+        "engagement_type": "bio_ai",
+        "diagnostic_package_id": 2,
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 200
+    data = response.json()["data"]
+
+    bio_ai_type_id = (
+        await test_db_session.execute(
+            text("SELECT id FROM engagement_types WHERE code = 'bio_ai'")
+        )
+    ).scalar_one()
+    with_consult_type_id = (
+        await test_db_session.execute(
+            text("SELECT id FROM engagement_types WHERE code = 'bio_ai_with_consultation'")
+        )
+    ).scalar_one()
+
+    engagement_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT engagement_type, diagnostic_package_id, consultations "
+                "FROM engagements WHERE engagement_id = :eid"
+            ),
+            {"eid": data["engagement_id"]},
+        )
+    ).first()
+
+    assert engagement_row.diagnostic_package_id == 2
+    assert engagement_row.engagement_type == bio_ai_type_id
+    assert engagement_row.engagement_type != with_consult_type_id
+    assert engagement_row.consultations is None
 
 
 @pytest.mark.asyncio

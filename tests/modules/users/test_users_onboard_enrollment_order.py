@@ -28,15 +28,17 @@ def _patch_metsights_record_order(monkeypatch) -> list[str]:
 async def _seed_primary_and_fitprint_packages(test_db_session) -> None:
     await test_db_session.execute(
         text(
-            "INSERT INTO assessment_packages (package_id, package_code, display_name, assessment_type_code, status) "
+            "INSERT INTO assessment_packages "
+            "(package_id, package_code, display_name, assessment_type_code, status, subscription_id) "
             "VALUES "
-            "(9911, 'PK9911', 'Primary Pro', '2', 1), "
-            "(9912, 'PK9912', 'FitPrint Full', '7', 1) "
+            "(9911, 'PK9911', 'Primary Pro', '2', 1, '2'), "
+            "(9912, 'PK9912', 'FitPrint Full', '7', 1, '7') "
             "ON CONFLICT (package_id) DO UPDATE SET "
             "package_code = EXCLUDED.package_code, "
             "display_name = EXCLUDED.display_name, "
             "assessment_type_code = EXCLUDED.assessment_type_code, "
-            "status = EXCLUDED.status"
+            "status = EXCLUDED.status, "
+            "subscription_id = EXCLUDED.subscription_id"
         )
     )
     await test_db_session.execute(
@@ -194,6 +196,8 @@ async def test_public_onboard_enrolls_fitprint_before_primary(async_client, test
             "blood_collection_type": "home_collection",
             "create_profile_on_metsights": True,
             "enroll_for_fitprint_full": True,
+            # paid_by_group → participant paid=True so Metsights records are created
+            "payment_type": "paid_by_group",
         },
         "blood_test": {
             "assessment_package_id": 9911,
@@ -282,6 +286,114 @@ async def test_public_onboard_enrolls_fitprint_before_primary(async_client, test
     assert len(package_ids) >= 2
     for row in instance_rows:
         assert not (row.metsights_record_id or "").strip()
+
+
+@pytest.mark.asyncio
+async def test_public_onboard_unpaid_assigns_assessment_skips_metsights_records(
+    async_client, test_db_session, monkeypatch
+):
+    monkeypatch.setattr(settings, "METSIGHTS_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "METSIGHTS_BASE_URL", "https://api.metsights.test")
+    record_order = _patch_metsights_record_order(monkeypatch)
+
+    async def _fake_get_or_create_profile_id(self, **kwargs):
+        return "ms-profile-public-unpaid"
+
+    monkeypatch.setattr(
+        "modules.metsights.service.MetsightsService.get_or_create_profile_id",
+        _fake_get_or_create_profile_id,
+    )
+
+    await _seed_primary_and_fitprint_packages(test_db_session)
+    by_type = {
+        "bio_ai": {
+            "assessment_package_id": 9911,
+            "diagnostic_package_id": 9911,
+            "blood_collection_type": "home_collection",
+            "create_profile_on_metsights": True,
+            "enroll_for_fitprint_full": True,
+            "payment_type": "paid_by_patient",
+        },
+        "blood_test": {
+            "assessment_package_id": 9911,
+            "diagnostic_package_id": 9911,
+            "blood_collection_type": None,
+            "create_profile_on_metsights": True,
+            "enroll_for_fitprint_full": False,
+        },
+        "consultation": {
+            "assessment_package_id": 9911,
+            "diagnostic_package_id": 9911,
+            "blood_collection_type": None,
+            "create_profile_on_metsights": True,
+            "enroll_for_fitprint_full": False,
+        },
+        "blood_test_with_consultation": {
+            "assessment_package_id": 9911,
+            "diagnostic_package_id": 9911,
+            "blood_collection_type": None,
+            "create_profile_on_metsights": True,
+            "enroll_for_fitprint_full": False,
+        },
+        "bio_ai_with_consultation": {
+            "assessment_package_id": 9911,
+            "diagnostic_package_id": 9911,
+            "blood_collection_type": None,
+            "create_profile_on_metsights": True,
+            "enroll_for_fitprint_full": False,
+        },
+    }
+    await test_db_session.execute(
+        text(
+            "INSERT INTO platform_settings "
+            "(settings_id, b2c_default_assessment_package_id, b2c_default_diagnostic_package_id, "
+            "b2c_default_engagement_type, b2c_default_blood_collection_type, "
+            "b2c_default_create_profile_on_metsights, b2c_default_enroll_for_fitprint_full, "
+            "b2c_onboarding_by_engagement_type) "
+            "VALUES (1, 9911, 9911, 'bio_ai', 'home_collection', true, true, CAST(:by_type AS jsonb)) "
+            "ON CONFLICT (settings_id) DO UPDATE SET "
+            "b2c_default_assessment_package_id = EXCLUDED.b2c_default_assessment_package_id, "
+            "b2c_default_diagnostic_package_id = EXCLUDED.b2c_default_diagnostic_package_id, "
+            "b2c_default_engagement_type = EXCLUDED.b2c_default_engagement_type, "
+            "b2c_default_blood_collection_type = EXCLUDED.b2c_default_blood_collection_type, "
+            "b2c_default_create_profile_on_metsights = EXCLUDED.b2c_default_create_profile_on_metsights, "
+            "b2c_default_enroll_for_fitprint_full = EXCLUDED.b2c_default_enroll_for_fitprint_full, "
+            "b2c_onboarding_by_engagement_type = EXCLUDED.b2c_onboarding_by_engagement_type"
+        ),
+        {"by_type": json.dumps(by_type)},
+    )
+    await test_db_session.commit()
+
+    payload = {
+        "age": 30,
+        "first_name": "Public",
+        "last_name": "Unpaid",
+        "email": "public.unpaid@example.com",
+        "phone": "9911002201",
+        "gender": "male",
+        "city": "Chennai",
+        "blood_collection_date": "2026-02-01",
+        "blood_collection_time_slot": "10:00",
+        "referred_by": "",
+    }
+
+    response = await async_client.post("/users/public/onboard", json=payload)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["assessment_instance_id"] is not None
+    assert data.get("metsights_record_id") in (None, "")
+    assert record_order == []
+
+    paid_row = (
+        await test_db_session.execute(
+            text(
+                "SELECT paid FROM engagement_participants "
+                "WHERE engagement_participant_id = :pid"
+            ),
+            {"pid": data["engagement_participant_id"]},
+        )
+    ).first()
+    assert paid_row.paid is False
 
 
 @pytest.mark.asyncio
