@@ -9,7 +9,12 @@ from sqlalchemy import select
 
 from core.config import settings
 from core.security import create_jwt_token
-from modules.assessments.models import AssessmentInstance, AssessmentPackage, AssessmentPackageCategory
+from modules.assessments.models import (
+    AssessmentCategoryProgress,
+    AssessmentInstance,
+    AssessmentPackage,
+    AssessmentPackageCategory,
+)
 from modules.employee.models import Employee
 from modules.questionnaire.models import (
     QuestionnaireCategory,
@@ -588,6 +593,69 @@ async def test_draft_blood_parameters_overwrites_existing_as_draft(async_client,
     )
     row = result.scalar_one()
     assert row.answer == {"value": 100.0, "unit": "0"}
+
+
+async def _seed_submitted_blood_answer(test_db_session, *, n: int, prior_answer: dict) -> None:
+    await _seed_basic_setup(
+        test_db_session,
+        user_id=n,
+        package_id=n,
+        assessment_id=n,
+        category_id=n,
+        question_id=n,
+        option_id=n,
+        mapping_id=n,
+        report_id=n,
+        blood_parameters=[
+            {
+                "group_name": "Metabolic",
+                "test_count": 1,
+                "tests": [{"parameter_key": "glucose_fasting", "value": 100.0, "unit": "mg/dL"}],
+            }
+        ],
+    )
+    test_db_session.add(
+        QuestionnaireResponse(assessment_instance_id=n, question_id=n, category_ids=[n], answer=prior_answer)
+    )
+    test_db_session.add(
+        AssessmentCategoryProgress(assessment_instance_id=n, category_id=n, status="complete", is_submitted=True)
+    )
+    await test_db_session.commit()
+
+
+async def _is_submitted(test_db_session, n: int) -> bool:
+    test_db_session.expire_all()
+    row = (
+        await test_db_session.execute(
+            select(AssessmentCategoryProgress).where(AssessmentCategoryProgress.assessment_instance_id == n)
+        )
+    ).scalar_one()
+    return bool(row.is_submitted)
+
+
+@pytest.mark.asyncio
+async def test_redraft_with_changed_values_clears_submitted_flag(async_client, test_db_session):
+    """JRN-5: new blood values after a push must be pushed again, so is_submitted is cleared."""
+    n = 66019
+    await _seed_submitted_blood_answer(test_db_session, n=n, prior_answer={"value": 50.0, "unit": "0"})
+
+    response = await async_client.post(
+        f"/assessments/{n}/metsights/draft-blood-parameters", headers=_auth_header(n)
+    )
+    assert response.status_code == 200, response.text
+    assert await _is_submitted(test_db_session, n) is False
+
+
+@pytest.mark.asyncio
+async def test_redraft_with_same_values_keeps_submitted_flag(async_client, test_db_session):
+    n = 66029
+    await _seed_submitted_blood_answer(test_db_session, n=n, prior_answer={"value": 100.0, "unit": "0"})
+
+    response = await async_client.post(
+        f"/assessments/{n}/metsights/draft-blood-parameters", headers=_auth_header(n)
+    )
+    assert response.status_code == 200, response.text
+    assert await _is_submitted(test_db_session, n) is True
 
 
 @pytest.mark.asyncio

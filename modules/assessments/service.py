@@ -692,6 +692,7 @@ class AssessmentsService:
         values_by_key = build_parameter_value_map(blood_blob)
         category_results: list[dict[str, Any]] = []
         total_drafted = 0
+        changed_keys: set[str] = set()
 
         for category_key in required_category_keys:
             category = await self._questionnaire.get_category_by_key_and_category_of(
@@ -753,6 +754,8 @@ class AssessmentsService:
                     assessment_instance_id=int(instance.assessment_instance_id),
                     question_id=int(question.question_id),
                 )
+                if existing is None or existing.answer != answer:
+                    changed_keys.add(category_key)
                 if existing is not None:
                     existing.answer = answer
                     existing.category_ids = resolved_cat_ids
@@ -782,6 +785,7 @@ class AssessmentsService:
             db,
             instance=instance,
             category_keys=required_category_keys,
+            changed_category_keys=changed_keys,
         )
 
         return {
@@ -891,6 +895,7 @@ class AssessmentsService:
         )
 
         total_drafted = 0
+        changed_keys: set[str] = set()
         drafted_keys: list[str] = []
 
         for category_key in keys:
@@ -965,6 +970,8 @@ class AssessmentsService:
                 if not resolved_cat_ids:
                     resolved_cat_ids = [int(category.category_id)]
 
+                if existing is None or existing.answer != answer:
+                    changed_keys.add(category_key)
                 if existing is not None:
                     existing.answer = answer
                     existing.category_ids = resolved_cat_ids
@@ -987,6 +994,7 @@ class AssessmentsService:
                 db,
                 instance=instance,
                 category_keys=tuple(keys),
+                changed_category_keys=changed_keys,
             )
 
         return {
@@ -1085,6 +1093,7 @@ class AssessmentsService:
             }
 
         total_drafted = 0
+        changed_keys: set[str] = set()
         drafted_keys: list[str] = []
 
         questions = await self._questionnaire.list_questions_by_category(
@@ -1128,6 +1137,8 @@ class AssessmentsService:
             if not resolved_cat_ids:
                 resolved_cat_ids = [int(category.category_id)]
 
+            if existing is None or existing.answer != answer:
+                changed_keys.add(_VITALS_BP_CATEGORY_KEY)
             if existing is not None:
                 existing.answer = answer
                 existing.category_ids = resolved_cat_ids
@@ -1152,6 +1163,7 @@ class AssessmentsService:
                 db,
                 instance=instance,
                 category_keys=(_VITALS_BP_CATEGORY_KEY,),
+                changed_category_keys=changed_keys,
             )
 
         return {
@@ -1166,8 +1178,14 @@ class AssessmentsService:
         *,
         instance: AssessmentInstance,
         category_keys: tuple[str, ...],
+        changed_category_keys: set[str] | None = None,
     ) -> None:
-        """Update category progress for drafted blood categories."""
+        """Update category progress for drafted blood categories.
+
+        Categories in ``changed_category_keys`` had an answer added or changed, so a previous
+        MetSights push is stale: ``is_submitted`` is cleared and the next push sends them (JRN-5).
+        """
+        changed = changed_category_keys or set()
         from modules.questionnaire.service import QuestionnaireService
         from modules.users.repository import UsersRepository
 
@@ -1201,6 +1219,10 @@ class AssessmentsService:
                 assessment_instance_id=int(instance.assessment_instance_id),
                 category_id=int(category.category_id),
             )
+
+            if progress is not None and category_key in changed and progress.is_submitted:
+                progress.is_submitted = False
+                await self._repository.update_category_progress(db, progress)
 
             if all_required_answered:
                 if progress is None:
