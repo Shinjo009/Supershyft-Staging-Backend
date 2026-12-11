@@ -20,7 +20,8 @@ _PHONE_ALLOWED = frozenset("0123456789+ -()")
 _SCRIPT_PATTERN = re.compile(r"(?i)<\s*script|javascript\s*:|on\w+\s*=")
 
 _SAFE_DISPLAY_EXTRA = frozenset(".,&-'/()+")
-_PACKAGE_NAME_EXTRA = frozenset("+")
+# "+" for names like "Core+"; ♂/♀ used on existing gender-specific packages (e.g. OncoCare ♂).
+_PACKAGE_NAME_EXTRA = frozenset("+♂♀")
 _CITY_STATE_EXTRA = frozenset(".-'")
 
 # ── Limits (from plan) ────────────────────────────────────────────────────────

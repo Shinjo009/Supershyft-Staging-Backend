@@ -203,6 +203,7 @@ async def test_duplicate_copies_everything(async_client, test_db_session):
     response = await async_client.post(
         f"/diagnostic-packages/{original_id}/duplicate",
         headers=employee_auth_header(1301),
+        json={"providers": ["Healthians"]},
     )
     assert response.status_code == 201, response.text
     body = response.json()["data"]
@@ -211,26 +212,21 @@ async def test_duplicate_copies_everything(async_client, test_db_session):
     assert body["package_name"] == "Full Body full (Copy)"
     assert body["status"] == "inactive"
     assert body["bookings_count"] == 0
-    assert body["min_price"] == 1499.0
+    assert body["min_price"] is None
+    assert body["price"] is None
+    assert body["package_image"] is None
 
     test_db_session.expire_all()
     original = await test_db_session.get(DiagnosticPackage, original_id)
     copy = await test_db_session.get(DiagnosticPackage, copy_id)
 
-    # Scalar fields copied as-is.
+    # Scalar fields copied as-is (price/image/codes intentionally blank).
     for field in (
-        "reference_id",
-        "package_image",
-        "diagnostic_provider",
-        "external_package_code",
         "created_by_user_id",
         "report_duration_hours",
         "collection_type",
         "health_areas_covered",
         "about_text",
-        "price",
-        "original_price",
-        "min_price",
         "is_most_popular",
         "complementary_consultation",
         "gender_suitability",
@@ -246,6 +242,13 @@ async def test_duplicate_copies_everything(async_client, test_db_session):
     assert copy.package_group_id is not None
     assert copy.package_group_id != original.package_group_id
     assert copy.is_default_for_group is True
+    assert copy.diagnostic_provider == "Healthians"
+    assert copy.price is None
+    assert copy.original_price is None
+    assert copy.min_price is None
+    assert copy.package_image is None
+    assert copy.reference_id is None
+    assert copy.external_package_code is None
 
     # Original untouched.
     assert original.status == "active"
@@ -313,6 +316,7 @@ async def test_editing_copy_tests_does_not_change_original(async_client, test_db
     response = await async_client.post(
         f"/diagnostic-packages/{seeded['original_id']}/duplicate",
         headers=employee_auth_header(1302),
+        json={"providers": ["Healthians"]},
     )
     assert response.status_code == 201, response.text
     copy_id = response.json()["data"]["diagnostic_package_id"]
@@ -363,12 +367,82 @@ async def test_duplicate_inactive_original_stays_inactive(async_client, test_db_
     response = await async_client.post(
         f"/diagnostic-packages/{pkg.diagnostic_package_id}/duplicate",
         headers=employee_auth_header(1303),
+        json={"providers": ["orange_health"]},
     )
     assert response.status_code == 201, response.text
     body = response.json()["data"]
     assert body["package_name"] == "Bare (Copy)"
     assert body["status"] == "inactive"
     assert body["package_for"] == "camp"
+    assert body["diagnostic_provider"] == "orange_health"
+
+
+@pytest.mark.asyncio
+async def test_duplicate_two_providers_same_group(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=1305, role="admin")
+    seeded = await _seed_full_package(test_db_session, suffix="multi")
+
+    response = await async_client.post(
+        f"/diagnostic-packages/{seeded['original_id']}/duplicate",
+        headers=employee_auth_header(1305),
+        json={"providers": ["redcliffe", "Healthians"]},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()["data"]
+    # Default is first in canonical order (Healthians before redcliffe), not request order.
+    assert body["diagnostic_provider"] == "Healthians"
+    assert body["price"] is None
+    assert body["package_image"] is None
+    default_id = body["diagnostic_package_id"]
+    group_id = body["package_group_id"]
+
+    test_db_session.expire_all()
+    peers = list(
+        (
+            await test_db_session.execute(
+                select(DiagnosticPackage).where(DiagnosticPackage.package_group_id == group_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(peers) == 2
+
+    def _provider_value(p: DiagnosticPackage) -> str:
+        raw = p.diagnostic_provider
+        return raw.value if hasattr(raw, "value") else str(raw)
+
+    providers = {_provider_value(p) for p in peers}
+    assert providers == {"Healthians", "redcliffe"}
+    assert all(p.price is None and p.package_image is None for p in peers)
+    default = next(p for p in peers if p.diagnostic_package_id == default_id)
+    assert default.is_default_for_group is True
+    assert sum(1 for p in peers if p.is_default_for_group) == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_rejects_empty_providers(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=1306, role="admin")
+    seeded = await _seed_full_package(test_db_session, suffix="empty")
+    response = await async_client.post(
+        f"/diagnostic-packages/{seeded['original_id']}/duplicate",
+        headers=employee_auth_header(1306),
+        json={"providers": []},
+    )
+    # App maps RequestValidationError to 400 INVALID_INPUT.
+    assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_duplicate_rejects_unknown_provider(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=1307, role="admin")
+    seeded = await _seed_full_package(test_db_session, suffix="badprov")
+    response = await async_client.post(
+        f"/diagnostic-packages/{seeded['original_id']}/duplicate",
+        headers=employee_auth_header(1307),
+        json={"providers": ["unknown_lab"]},
+    )
+    assert response.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -377,6 +451,7 @@ async def test_duplicate_missing_package_returns_404(async_client, test_db_sessi
     response = await async_client.post(
         "/diagnostic-packages/987654321/duplicate",
         headers=employee_auth_header(1304),
+        json={"providers": ["Healthians"]},
     )
     assert response.status_code == 404
 
@@ -390,5 +465,8 @@ async def test_duplicate_requires_employee(async_client, test_db_session):
     test_db_session.add(pkg)
     await test_db_session.commit()
 
-    response = await async_client.post(f"/diagnostic-packages/{pkg.diagnostic_package_id}/duplicate")
+    response = await async_client.post(
+        f"/diagnostic-packages/{pkg.diagnostic_package_id}/duplicate",
+        json={"providers": ["Healthians"]},
+    )
     assert response.status_code in (401, 403)

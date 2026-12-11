@@ -797,68 +797,14 @@ class DiagnosticsRepository:
         )
         return int(result.rowcount or 0)
 
-    async def duplicate_package(self, db: AsyncSession, *, package_id: int) -> DiagnosticPackage | None:
-        """Create a full, independent copy of a package.
-
-        The copy gets every package field, health areas, about text, tags, reasons,
-        samples, preparations and filter chips. It is named "<name> (Copy)", starts
-        inactive with zero bookings, and lives in its own new package group.
-
-        Test groups: catalog groups (forked_from_group_id IS NULL) are linked as-is.
-        Package-only groups (forked_from_group_id IS NOT NULL) are duplicated with
-        their tests so edits on the copy never touch the original package.
-        """
-        result = await db.execute(
-            select(DiagnosticPackage)
-            .where(DiagnosticPackage.diagnostic_package_id == package_id)
-            .options(
-                selectinload(DiagnosticPackage.reasons),
-                selectinload(DiagnosticPackage.tags),
-                selectinload(DiagnosticPackage.test_group_assignments).selectinload(
-                    DiagnosticPackageTestGroup.group
-                ),
-                selectinload(DiagnosticPackage.samples),
-                selectinload(DiagnosticPackage.preparations),
-                selectinload(DiagnosticPackage.filter_chip_links),
-            )
-        )
-        original = result.unique().scalar_one_or_none()
-        if original is None:
-            return None
-
-        duplicated = DiagnosticPackage(
-            reference_id=original.reference_id,
-            package_name=f"{original.package_name} (Copy)",
-            package_image=original.package_image,
-            diagnostic_provider=original.diagnostic_provider,
-            external_package_code=original.external_package_code,
-            created_by_user_id=original.created_by_user_id,
-            report_duration_hours=original.report_duration_hours,
-            collection_type=original.collection_type,
-            health_areas_covered=original.health_areas_covered,
-            about_text=original.about_text,
-            bookings_count=0,
-            price=original.price,
-            original_price=original.original_price,
-            min_price=original.min_price,
-            is_most_popular=original.is_most_popular,
-            complementary_consultation=original.complementary_consultation,
-            gender_suitability=original.gender_suitability,
-            # Copies stay hidden from the website until an admin turns them on.
-            status="inactive",
-            package_for=original.package_for,
-            display_order=original.display_order,
-        )
-        db.add(duplicated)
-        await db.flush()
-
-        new_group = DiagnosticPackageGroup()
-        db.add(new_group)
-        await db.flush()
-        duplicated.package_group_id = new_group.package_group_id
-        duplicated.is_default_for_group = True
-        db.add(duplicated)
-
+    async def _copy_package_children(
+        self,
+        db: AsyncSession,
+        *,
+        original: DiagnosticPackage,
+        duplicated: DiagnosticPackage,
+    ) -> None:
+        """Deep-copy reasons/tags/samples/preps/chips and assign test groups onto duplicated."""
         for r in original.reasons:
             db.add(
                 DiagnosticPackageReason(
@@ -933,8 +879,87 @@ class DiagnosticsRepository:
                     )
                 )
 
+    async def duplicate_package(
+        self,
+        db: AsyncSession,
+        *,
+        package_id: int,
+        providers: list[str],
+    ) -> DiagnosticPackage | None:
+        """Create independent copies of a package — one per provider — in a new group.
+
+        Each copy gets content children (tags, reasons, samples, preparations, chips).
+        Named "<name> (Copy)", starts inactive with zero bookings. Price and image are
+        left empty so admins fill them after. Provider-specific codes are not reused.
+
+        Test groups: catalog groups (forked_from_group_id IS NULL) are linked as-is.
+        Package-only groups (forked_from_group_id IS NOT NULL) are duplicated with
+        their tests so edits on the copy never touch the original package.
+
+        Returns the default package for the new group (first in ``providers``).
+        """
+        if not providers:
+            return None
+
+        result = await db.execute(
+            select(DiagnosticPackage)
+            .where(DiagnosticPackage.diagnostic_package_id == package_id)
+            .options(
+                selectinload(DiagnosticPackage.reasons),
+                selectinload(DiagnosticPackage.tags),
+                selectinload(DiagnosticPackage.test_group_assignments).selectinload(
+                    DiagnosticPackageTestGroup.group
+                ),
+                selectinload(DiagnosticPackage.samples),
+                selectinload(DiagnosticPackage.preparations),
+                selectinload(DiagnosticPackage.filter_chip_links),
+            )
+        )
+        original = result.unique().scalar_one_or_none()
+        if original is None:
+            return None
+
+        new_group = DiagnosticPackageGroup()
+        db.add(new_group)
         await db.flush()
-        return await self.get_package_by_id(db, package_id=duplicated.diagnostic_package_id)
+
+        default_package: DiagnosticPackage | None = None
+        for index, provider in enumerate(providers):
+            duplicated = DiagnosticPackage(
+                package_group_id=new_group.package_group_id,
+                is_default_for_group=(index == 0),
+                reference_id=None,
+                package_name=f"{original.package_name} (Copy)",
+                package_image=None,
+                diagnostic_provider=provider,
+                external_package_code=None,
+                created_by_user_id=original.created_by_user_id,
+                report_duration_hours=original.report_duration_hours,
+                collection_type=original.collection_type,
+                health_areas_covered=original.health_areas_covered,
+                about_text=original.about_text,
+                bookings_count=0,
+                price=None,
+                original_price=None,
+                min_price=None,
+                is_most_popular=original.is_most_popular,
+                complementary_consultation=original.complementary_consultation,
+                gender_suitability=original.gender_suitability,
+                # Copies stay hidden from the website until an admin turns them on.
+                status="inactive",
+                package_for=original.package_for,
+                display_order=original.display_order,
+            )
+            db.add(duplicated)
+            await db.flush()
+            await self._copy_package_children(db, original=original, duplicated=duplicated)
+            if index == 0:
+                default_package = duplicated
+
+        await db.flush()
+        if default_package is None:
+            return None
+        return await self.get_package_by_id(db, package_id=default_package.diagnostic_package_id)
 
     async def reorder_packages(self, db: AsyncSession, *, package_ids: list[int]) -> None:
         for index, package_id in enumerate(package_ids, start=1):

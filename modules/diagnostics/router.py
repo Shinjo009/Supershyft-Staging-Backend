@@ -17,6 +17,7 @@ from modules.diagnostics.schemas import (
     AssignGroupsToPackageRequest,
     AssignTestsToGroupRequest,
     DiagnosticPackageCreate,
+    DiagnosticPackageDuplicateRequest,
     DiagnosticPackageStatusUpdate,
     DiagnosticPackageUpdate,
     FilterChipCreate,
@@ -419,6 +420,7 @@ async def update_package_status(
 @router.post("/diagnostic-packages/{package_id}/duplicate", status_code=201)
 async def duplicate_package(
     package_id: int,
+    payload: DiagnosticPackageDuplicateRequest,
     request: Request,
     db: AsyncSession = Depends(get_db),
     employee: EmployeeContext = Depends(get_current_employee),
@@ -428,6 +430,7 @@ async def duplicate_package(
         db,
         employee=employee,
         package_id=package_id,
+        providers=payload.providers,
         ip_address=_client_ip(request),
         user_agent=request.headers.get("User-Agent", "unknown"),
         endpoint=str(request.url.path),

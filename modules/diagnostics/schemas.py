@@ -139,6 +139,12 @@ class DiagnosticPackageStatusUpdate(BaseModel):
     status: StatusStr
 
 
+class DiagnosticPackageDuplicateRequest(BaseModel):
+    """Providers to create under a new package group when duplicating."""
+
+    providers: list[str] = Field(..., min_length=1)
+
+
 class DiagnosticPackageResponse(BaseModel):
     diagnostic_package_id: int
     reference_id: Optional[str] = None
