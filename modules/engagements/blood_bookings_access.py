@@ -70,6 +70,70 @@ async def apply_schedule(
     return row
 
 
+async def apply_slot_lock(
+    db: AsyncSession,
+    participant: EngagementParticipant,
+    *,
+    engagement_date: date,
+    slot_start_time: time,
+    blood_collection_time_slot_id: str,
+) -> ParticipantBloodBooking:
+    """Persist a slot the lab just locked.
+
+    Before a booking exists this is the schedule the booking will use. Once the row is booked
+    the lock is for a reschedule: keep it in ``pending_*`` so the booked slot stays what the lab
+    has until the reschedule call succeeds (``record_reschedule`` promotes it).
+    """
+    row = await get_or_create_current(db, participant)
+    if (row.booking_id or "").strip():
+        row.pending_collection_date = engagement_date
+        row.pending_collection_time = slot_start_time
+        row.pending_collection_time_slot_id = blood_collection_time_slot_id
+        db.add(row)
+        await db.flush()
+        return row
+    return await apply_schedule(
+        db,
+        participant,
+        engagement_date=engagement_date,
+        slot_start_time=slot_start_time,
+        blood_collection_time_slot_id=blood_collection_time_slot_id,
+    )
+
+
+def locked_reschedule_slot_id(row: ParticipantBloodBooking) -> str:
+    """Slot locked for a reschedule; falls back to the live slot for locks made before pending_* existed."""
+    pending = (getattr(row, "pending_collection_time_slot_id", None) or "").strip()
+    if pending:
+        return pending
+    return (row.collection_time_slot_id or "").strip()
+
+
+async def remember_unconfirmed_booking(
+    db: AsyncSession,
+    participant: EngagementParticipant,
+    *,
+    provider_booking_id: str,
+    diagnostic_provider: str,
+) -> None:
+    """Commit a provider booking that exists at the lab but is not confirmed yet.
+
+    Committed right away (the request transaction was already released for the HTTP call) so a
+    failed confirm can be retried against the same lab booking instead of creating another one.
+    """
+    row = await get_or_create_current(db, participant)
+    row.unconfirmed_booking_id = provider_booking_id
+    row.diagnostic_provider = diagnostic_provider
+    db.add(row)
+    await db.commit()
+
+
+def unconfirmed_booking_id(row: ParticipantBloodBooking | None) -> str | None:
+    if row is None or (row.booking_id or "").strip():
+        return None
+    return (getattr(row, "unconfirmed_booking_id", None) or "").strip() or None
+
+
 def read_schedule_from_row(row: ParticipantBloodBooking | None) -> dict:
     if row is None:
         return {

@@ -29,7 +29,14 @@ from modules.diagnostics.redcliffe.client import (
     time_slot_list_api_url,
 )
 from modules.diagnostics.redcliffe.sync_log import log_redcliffe_call
-from modules.engagements.blood_bookings_access import apply_schedule, get_current_row, get_or_create_current, read_schedule_from_row
+from modules.engagements.blood_bookings_access import (
+    apply_slot_lock,
+    get_current_row,
+    get_or_create_current,
+    read_schedule_from_row,
+    remember_unconfirmed_booking,
+    unconfirmed_booking_id,
+)
 from modules.engagements.models import Engagement, EngagementParticipant
 from modules.engagements.participant_location import booking_location_field
 from modules.metsights.service import outbound_last_name
@@ -206,7 +213,7 @@ async def lock_slot_local(
     except ValueError as exc:
         raise ValueError(f"Invalid Redcliffe slot id: {slot_id}") from exc
     slot_start = parse_redcliffe_slot_time(slot_time_label)
-    await apply_schedule(
+    await apply_slot_lock(
         db,
         participant,
         engagement_date=blood_collection_date,
@@ -296,31 +303,36 @@ async def create_booking_for_member(
         is_credit=is_credit,
     )
 
+    pending_temp_id = unconfirmed_booking_id(coll_row)
     create_url = center_create_booking_api_url()
     await release_request_transaction(db)
-    try:
-        create_resp = await redcliffe_client.center_create_booking(create_payload)
-    except Exception as exc:
+    if pending_temp_id:
+        # Earlier attempt created this booking but confirm failed: confirm it, don't create another.
+        create_resp: dict[str, Any] = {"booking_id": pending_temp_id}
+    else:
+        try:
+            create_resp = await redcliffe_client.center_create_booking(create_payload)
+        except Exception as exc:
+            await log_redcliffe_call(
+                db,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                api_url=create_url,
+                request_payload=create_payload,
+                status="failed",
+                error_message=str(exc),
+            )
+            return {"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": str(exc)}
+
         await log_redcliffe_call(
             db,
             engagement_id=engagement_id,
             user_id=user_id,
             api_url=create_url,
             request_payload=create_payload,
-            status="failed",
-            error_message=str(exc),
+            response_payload=create_resp,
+            status="success",
         )
-        return {"user_id": user_id, "engagement_id": engagement_id, "status": "error", "message": str(exc)}
-
-    await log_redcliffe_call(
-        db,
-        engagement_id=engagement_id,
-        user_id=user_id,
-        api_url=create_url,
-        request_payload=create_payload,
-        response_payload=create_resp,
-        status="success",
-    )
 
     temp_booking_id = extract_redcliffe_booking_id(create_resp)
     if not temp_booking_id:
@@ -330,6 +342,10 @@ async def create_booking_for_member(
             "status": "error",
             "message": "Redcliffe did not return a booking id",
         }
+    if not pending_temp_id:
+        await remember_unconfirmed_booking(
+            db, participant, provider_booking_id=temp_booking_id, diagnostic_provider="redcliffe"
+        )
 
     confirm_url = center_confirm_booking_api_url()
     confirm_payload = {"booking_id": temp_booking_id, "is_confirmed": True}

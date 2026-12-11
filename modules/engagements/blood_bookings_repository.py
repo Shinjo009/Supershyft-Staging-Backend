@@ -397,6 +397,9 @@ class BloodBookingsRepository:
     ) -> ParticipantBloodBooking:
         old_bid = (current.booking_id or "").strip()
         current.status = BloodBookingStatus.superseded.value
+        current.pending_collection_date = None
+        current.pending_collection_time = None
+        current.pending_collection_time_slot_id = None
         db.add(current)
 
         new_row = ParticipantBloodBooking(

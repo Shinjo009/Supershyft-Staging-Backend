@@ -267,6 +267,14 @@ class ParticipantBloodBooking(Base):
     blood_report_raw = Column(JSON, nullable=True)
     blood_parameters_full_report = Column(Boolean, nullable=True)
     blood_parameters_verified_at = Column(DateTime(timezone=True), nullable=True)
+    # Slot locked for a reschedule of a booked row. Promoted to collection_* only after the
+    # lab confirms, so an abandoned or failed reschedule never changes the booked slot.
+    pending_collection_date = Column(Date, nullable=True)
+    pending_collection_time = Column(Time, nullable=True)
+    pending_collection_time_slot_id = Column(String, nullable=True)
+    # Provider booking created but not yet confirmed (Redcliffe create -> confirm). A retry
+    # confirms this id instead of creating a second booking at the lab.
+    unconfirmed_booking_id = Column(String, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 

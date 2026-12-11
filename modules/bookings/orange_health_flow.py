@@ -26,7 +26,7 @@ from modules.diagnostics.orange_health.order_catalog import (
 )
 from modules.diagnostics.orange_health.client import OrangeHealthApiError
 from modules.diagnostics.orange_health.sync_log import log_orange_health_call
-from modules.engagements.blood_bookings_access import apply_schedule, get_or_create_current, get_current_row, read_schedule_from_row
+from modules.engagements.blood_bookings_access import apply_slot_lock, get_or_create_current, get_current_row, read_schedule_from_row
 from modules.engagements.models import Engagement, EngagementParticipant
 from modules.users.models import User
 from common.phone import to_healthians_mobile
@@ -184,7 +184,7 @@ async def lock_slot_local(
     slot_time_label: str,
 ) -> None:
     slot_start = parse_orange_slot_time(slot_id if "T" in slot_id else slot_time_label)
-    await apply_schedule(
+    await apply_slot_lock(
         db,
         participant,
         engagement_date=blood_collection_date,

@@ -4657,6 +4657,63 @@ class EngagementsService:
 
         return totals
 
+    async def _participants_with_live_lab_bookings(
+        self,
+        db: AsyncSession,
+        *,
+        engagement_id: int,
+        user_ids: list[int] | None = None,
+    ) -> list[dict]:
+        """Participants whose removal would orphan a booking at the lab (booked, unconfirmed or in flight)."""
+        from modules.bookings.booking_fulfillment import fulfillment_recently_in_flight
+        from modules.engagements.blood_bookings_repository import BloodBookingsRepository
+
+        stmt = select(EngagementParticipant).where(EngagementParticipant.engagement_id == engagement_id)
+        if user_ids is not None:
+            stmt = stmt.where(EngagementParticipant.user_id.in_(user_ids))
+        participants = list((await db.execute(stmt)).scalars().all())
+        if not participants:
+            return []
+        rows = await BloodBookingsRepository().get_current_collections_map(
+            db,
+            engagement_participant_ids=[int(p.engagement_participant_id) for p in participants],
+        )
+        blocking: list[dict] = []
+        for participant in participants:
+            row = rows.get(int(participant.engagement_participant_id))
+            booking_id = ((row.booking_id if row is not None else None) or "").strip()
+            reasons: list[str] = []
+            if booking_id:
+                reasons.append("active_lab_booking")
+            elif row is not None and (row.unconfirmed_booking_id or "").strip():
+                reasons.append("unconfirmed_lab_booking")
+            if fulfillment_recently_in_flight(participant):
+                reasons.append("booking_in_progress")
+            if reasons:
+                blocking.append(
+                    {
+                        "user_id": int(participant.user_id),
+                        "booking_id": booking_id or None,
+                        "reasons": reasons,
+                    }
+                )
+        return blocking
+
+    @staticmethod
+    def _raise_if_live_lab_bookings(blocking: list[dict]) -> None:
+        if not blocking:
+            return
+        count = len(blocking)
+        raise AppError(
+            status_code=409,
+            error_code="ACTIVE_LAB_BOOKINGS",
+            message=(
+                f"{count} participant(s) have lab bookings that would be left behind at the lab. "
+                "Cancel those bookings first, or confirm to remove anyway."
+            ),
+            details={"blocked_count": count, "participants": blocking[:50]},
+        )
+
     async def delete_engagement_for_employee(
         self,
         db: AsyncSession,
@@ -4666,14 +4723,22 @@ class EngagementsService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
+        force: bool = False,
     ) -> dict:
-        """Permanently delete an engagement and all engagement-scoped data. Users are not deleted."""
+        """Permanently delete an engagement and all engagement-scoped data. Users are not deleted.
+
+        Refuses (409) while participants hold lab bookings unless ``force`` is set.
+        """
 
         ensure_admin(employee)
 
         engagement = await self._repository.get_engagement_by_id(db, engagement_id)
         if engagement is None:
             raise AppError(status_code=404, error_code="ENGAGEMENT_NOT_FOUND", message="Engagement does not exist")
+        if not force:
+            self._raise_if_live_lab_bookings(
+                await self._participants_with_live_lab_bookings(db, engagement_id=engagement_id)
+            )
 
         camp_no = engagement.camp_no
 
@@ -4721,6 +4786,7 @@ class EngagementsService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
+        force: bool = False,
     ) -> dict:
         ensure_admin(employee)
 
@@ -4735,6 +4801,12 @@ class EngagementsService:
         )
         if participant is None:
             raise AppError(status_code=404, error_code="PARTICIPANT_NOT_FOUND", message="Participant does not exist")
+        if not force:
+            self._raise_if_live_lab_bookings(
+                await self._participants_with_live_lab_bookings(
+                    db, engagement_id=engagement_id, user_ids=[user_id]
+                )
+            )
 
         purge = await self._purge_user_engagement_data(
             db,
@@ -4981,6 +5053,7 @@ class EngagementsService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
+        force: bool = False,
     ) -> dict:
         """Remove every enrolled user from an engagement (same purge as single delete)."""
 
@@ -4989,6 +5062,10 @@ class EngagementsService:
         engagement = await self._repository.get_engagement_by_id(db, engagement_id)
         if engagement is None:
             raise AppError(status_code=404, error_code="ENGAGEMENT_NOT_FOUND", message="Engagement does not exist")
+        if not force:
+            self._raise_if_live_lab_bookings(
+                await self._participants_with_live_lab_bookings(db, engagement_id=engagement_id)
+            )
 
         user_ids = await self._repository.list_distinct_participant_ids_for_engagement(
             db,

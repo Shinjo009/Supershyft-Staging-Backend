@@ -608,6 +608,7 @@ async def get_public_camp_onboarding_by_code(
 async def delete_engagement(
     engagement_id: int,
     request: Request,
+    force: bool = False,
     db: AsyncSession = Depends(get_db),
     employee: EmployeeContext = Depends(get_current_employee),
     engagements_service: EngagementsService = Depends(get_engagements_service),
@@ -616,6 +617,7 @@ async def delete_engagement(
     data = await engagements_service.delete_engagement_for_employee(
         db,
         employee=employee,
+        force=force,
         engagement_id=engagement_id,
         ip_address=_client_ip(request),
         user_agent=request.headers.get("User-Agent", "unknown"),
@@ -1191,6 +1193,7 @@ async def get_engagement_participants_by_id(
 async def remove_all_participants_from_engagement(
     engagement_id: int,
     request: Request,
+    force: bool = False,
     db: AsyncSession = Depends(get_db),
     employee: EmployeeContext = Depends(get_current_employee),
     engagements_service: EngagementsService = Depends(get_engagements_service),
@@ -1198,6 +1201,7 @@ async def remove_all_participants_from_engagement(
     data = await engagements_service.remove_all_participants_from_engagement_for_employee(
         db,
         employee=employee,
+        force=force,
         engagement_id=engagement_id,
         ip_address=_client_ip(request),
         user_agent=request.headers.get("User-Agent", "unknown"),
@@ -1212,6 +1216,7 @@ async def remove_participant_from_engagement(
     engagement_id: int,
     user_id: int,
     request: Request,
+    force: bool = False,
     db: AsyncSession = Depends(get_db),
     employee: EmployeeContext = Depends(get_current_employee),
     engagements_service: EngagementsService = Depends(get_engagements_service),
@@ -1219,6 +1224,7 @@ async def remove_participant_from_engagement(
     data = await engagements_service.remove_participant_from_engagement_for_employee(
         db,
         employee=employee,
+        force=force,
         engagement_id=engagement_id,
         user_id=user_id,
         ip_address=_client_ip(request),

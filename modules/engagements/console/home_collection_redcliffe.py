@@ -34,7 +34,13 @@ from modules.diagnostics.redcliffe.sync_log import (
     log_redcliffe_call,
     persist_redcliffe_sync_log_isolated,
 )
-from modules.engagements.blood_bookings_access import apply_schedule, get_current_row, read_schedule_from_row
+from modules.engagements.blood_bookings_access import (
+    apply_slot_lock,
+    get_current_row,
+    read_schedule_from_row,
+    remember_unconfirmed_booking,
+    unconfirmed_booking_id,
+)
 from modules.engagements.models import EngagementParticipant
 from modules.metsights.service import outbound_last_name
 from modules.users.models import User
@@ -211,7 +217,7 @@ async def lock_slot(
     except ValueError as exc:
         raise AppError(status_code=422, error_code="INVALID_SLOT_TIME", message=str(exc)) from exc
 
-    await apply_schedule(
+    await apply_slot_lock(
         db,
         participant,
         engagement_date=blood_collection_date,
@@ -314,63 +320,69 @@ async def create_booking(
         is_credit=is_credit,
     )
 
+    pending_temp_id = unconfirmed_booking_id(coll)
     await release_request_transaction(db)
-    create_url = center_create_booking_api_url()
-    log_id = await persist_redcliffe_sync_log_isolated(
-        engagement_id=engagement_id,
-        user_id=user_id,
-        api_url=create_url,
-        request_payload=create_payload,
-        status="pending",
-    )
-    try:
-        create_resp = await redcliffe_client.center_create_booking(create_payload)
-        await finalize_redcliffe_sync_log_isolated(
-            sync_log_id=log_id,
-            status="success",
-            response_payload=create_resp,
-        )
-    except RedcliffeApiError as exc:
-        await finalize_redcliffe_sync_log_isolated(
-            sync_log_id=log_id,
-            status="failed",
-            response_payload=exc.body if isinstance(exc.body, dict) else None,
-            error_message=str(exc),
-        )
-        from modules.notifications.emergency import emit_auto_booking_failed
-
-        await emit_auto_booking_failed(
-            db,
+    if pending_temp_id:
+        # A previous attempt created this booking but the confirm failed: confirm it now
+        # rather than creating a second booking at Redcliffe.
+        create_resp: dict[str, Any] = {"booking_id": pending_temp_id}
+    else:
+        create_url = center_create_booking_api_url()
+        log_id = await persist_redcliffe_sync_log_isolated(
             engagement_id=engagement_id,
             user_id=user_id,
-            provider="redcliffe",
-            package_name=(getattr(pkg, "package_name", None) or ""),
-            exc_or_message=str(exc),
-            provider_response_summary=str(exc),
+            api_url=create_url,
+            request_payload=create_payload,
+            status="pending",
         )
-        raise AppError(
-            status_code=422,
-            error_code="REDCLIFFE_BOOKING_FAILED",
-            message=str(exc),
-        ) from exc
-    except Exception as exc:
-        await finalize_redcliffe_sync_log_isolated(
-            sync_log_id=log_id,
-            status="failed",
-            error_message=str(exc),
-        )
-        from modules.notifications.emergency import emit_auto_booking_failed
+        try:
+            create_resp = await redcliffe_client.center_create_booking(create_payload)
+            await finalize_redcliffe_sync_log_isolated(
+                sync_log_id=log_id,
+                status="success",
+                response_payload=create_resp,
+            )
+        except RedcliffeApiError as exc:
+            await finalize_redcliffe_sync_log_isolated(
+                sync_log_id=log_id,
+                status="failed",
+                response_payload=exc.body if isinstance(exc.body, dict) else None,
+                error_message=str(exc),
+            )
+            from modules.notifications.emergency import emit_auto_booking_failed
 
-        await emit_auto_booking_failed(
-            db,
-            engagement_id=engagement_id,
-            user_id=user_id,
-            provider="redcliffe",
-            package_name=(getattr(pkg, "package_name", None) or ""),
-            exc_or_message=str(exc),
-            provider_response_summary=str(exc),
-        )
-        raise AppError(status_code=502, error_code="REDCLIFFE_BOOKING_FAILED", message=str(exc)) from exc
+            await emit_auto_booking_failed(
+                db,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                provider="redcliffe",
+                package_name=(getattr(pkg, "package_name", None) or ""),
+                exc_or_message=str(exc),
+                provider_response_summary=str(exc),
+            )
+            raise AppError(
+                status_code=422,
+                error_code="REDCLIFFE_BOOKING_FAILED",
+                message=str(exc),
+            ) from exc
+        except Exception as exc:
+            await finalize_redcliffe_sync_log_isolated(
+                sync_log_id=log_id,
+                status="failed",
+                error_message=str(exc),
+            )
+            from modules.notifications.emergency import emit_auto_booking_failed
+
+            await emit_auto_booking_failed(
+                db,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                provider="redcliffe",
+                package_name=(getattr(pkg, "package_name", None) or ""),
+                exc_or_message=str(exc),
+                provider_response_summary=str(exc),
+            )
+            raise AppError(status_code=502, error_code="REDCLIFFE_BOOKING_FAILED", message=str(exc)) from exc
 
     temp_booking_id = extract_redcliffe_booking_id(create_resp)
     if not temp_booking_id:
@@ -378,6 +390,10 @@ async def create_booking(
             status_code=502,
             error_code="REDCLIFFE_BOOKING_FAILED",
             message="Redcliffe did not return a booking id",
+        )
+    if not pending_temp_id:
+        await remember_unconfirmed_booking(
+            db, participant, provider_booking_id=temp_booking_id, diagnostic_provider="redcliffe"
         )
 
     confirm_url = center_confirm_booking_api_url()

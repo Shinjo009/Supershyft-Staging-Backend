@@ -211,6 +211,7 @@ def apply_redcliffe_response_to_booking_row(
     if booking_id:
         coll_row.booking_id = booking_id
         coll_row.barcode = booking_id
+        coll_row.unconfirmed_booking_id = None
     status = None
     if confirm_response and isinstance(confirm_response.get("booking_status"), str):
         status = confirm_response.get("booking_status")

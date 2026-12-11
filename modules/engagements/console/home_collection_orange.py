@@ -34,7 +34,7 @@ from modules.diagnostics.orange_health.sync_log import (
     log_orange_health_call,
     persist_orange_health_sync_log_isolated,
 )
-from modules.engagements.blood_bookings_access import apply_schedule, get_current_row, read_schedule_from_row
+from modules.engagements.blood_bookings_access import apply_slot_lock, get_current_row, read_schedule_from_row
 from modules.engagements.models import EngagementParticipant
 from modules.metsights.service import outbound_last_name
 from modules.users.models import User
@@ -231,7 +231,7 @@ async def lock_slot(
     except ValueError as exc:
         raise AppError(status_code=422, error_code="INVALID_SLOT_TIME", message=str(exc)) from exc
 
-    await apply_schedule(
+    await apply_slot_lock(
         db,
         participant,
         engagement_date=blood_collection_date,

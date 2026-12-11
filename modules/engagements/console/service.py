@@ -1516,6 +1516,36 @@ class ConsoleService:
 
         pkg = await self._load_home_collection_package_for_engagement(db, engagement, user_id=user_id)
 
+        from modules.diagnostics.redcliffe.booking_helpers import (
+            geocoded_dict_from_participant,
+            participant_address_matches_form,
+        )
+
+        address_unchanged = participant_address_matches_form(
+            participant,
+            address_line=address_line,
+            landmark=landmark,
+            city=city,
+            pincode=pincode,
+        )
+        if for_reschedule and (participant.address or "").strip() and not address_unchanged:
+            # No lab's reschedule API takes an address: saving a new one here would leave the
+            # phlebotomist going to the old address while the console shows the new one.
+            raise AppError(
+                status_code=422,
+                error_code="RESCHEDULE_ADDRESS_CHANGE_NOT_SUPPORTED",
+                message=(
+                    "The lab keeps the booked address when rescheduling. To collect at a different "
+                    "address, cancel this booking and book again."
+                ),
+            )
+        reuse_stored_location = (
+            for_reschedule
+            and address_unchanged
+            and participant.latitude is not None
+            and participant.longitude is not None
+        )
+
         engagement_participant_id = participant.engagement_participant_id
 
         from modules.platform_settings.repository import PlatformSettingsRepository
@@ -1524,36 +1554,21 @@ class ConsoleService:
 
         await release_request_transaction(db)
 
-        if is_redcliffe(pkg):
+        if reuse_stored_location:
+            # Same address as the booking: keep its coordinates instead of a coarser re-geocode.
+            geocoded = geocoded_dict_from_participant(participant)
+        elif is_redcliffe(pkg):
             from modules.diagnostics.redcliffe import service as redcliffe_location_service
-            from modules.diagnostics.redcliffe.booking_helpers import (
-                geocoded_dict_from_participant,
-                participant_address_matches_form,
-            )
 
-            has_stored_coords = participant.latitude is not None and participant.longitude is not None
-            if (
-                for_reschedule
-                and has_stored_coords
-                and participant_address_matches_form(
-                    participant,
-                    address_line=address_line,
-                    landmark=landmark,
-                    city=city,
-                    pincode=pincode,
-                )
-            ):
-                geocoded = geocoded_dict_from_participant(participant)
-            else:
-                geocoded = await redcliffe_location_service.resolve_coordinates_for_booking(
-                    db,
-                    address_line=address_line,
-                    landmark=landmark,
-                    city=city,
-                    pincode=pincode,
-                    engagement_id=engagement_id,
-                    user_id=user_id,
-                )
+            geocoded = await redcliffe_location_service.resolve_coordinates_for_booking(
+                db,
+                address_line=address_line,
+                landmark=landmark,
+                city=city,
+                pincode=pincode,
+                engagement_id=engagement_id,
+                user_id=user_id,
+            )
         else:
             results = await search_places(
                 f"{city.strip()} {pincode.strip()}",
@@ -1885,13 +1900,13 @@ class ConsoleService:
             raise AppError(status_code=422, error_code="INVALID_SLOT_TIME", message=str(exc)) from exc
 
         participant = await self._reload_participant(db, engagement_participant_id)
-        from modules.engagements.blood_bookings_access import apply_schedule
+        from modules.engagements.blood_bookings_access import apply_slot_lock
 
         from modules.bookings.service import _frozen_slot_id_from_healthians_freeze_response
 
         frozen_slot_id = _frozen_slot_id_from_healthians_freeze_response(resp, blood_collection_time_slot_id)
 
-        await apply_schedule(
+        await apply_slot_lock(
             db,
             participant,
             engagement_date=blood_collection_date,

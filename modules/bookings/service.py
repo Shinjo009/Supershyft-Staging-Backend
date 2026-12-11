@@ -62,9 +62,11 @@ from modules.diagnostics.redcliffe.sync_log import (
 )
 from modules.engagements.blood_bookings_access import (
     apply_schedule,
+    apply_slot_lock,
     current_booking_id,
     get_current_row,
     get_or_create_current,
+    locked_reschedule_slot_id,
     read_schedule_from_row,
 )
 from modules.engagements.blood_bookings_repository import BloodBookingsRepository
@@ -1269,7 +1271,7 @@ async def lock_slots(
 
         frozen_slot_id = _frozen_slot_id_from_healthians_freeze_response(resp, slot_id)
 
-        await apply_schedule(
+        await apply_slot_lock(
             db,
             participant,
             engagement_date=blood_collection_date,
@@ -3213,7 +3215,7 @@ async def reschedule_healthians_participant_booking(
             message="Blood collection slot has not been locked",
         )
 
-    locked_id = (current.collection_time_slot_id or "").strip()
+    locked_id = locked_reschedule_slot_id(current)
     if not locked_id:
         raise AppError(
             status_code=422,
@@ -3366,7 +3368,7 @@ async def reschedule_orange_participant_booking(
             message="Blood collection slot has not been locked",
         )
 
-    locked_id = (current.collection_time_slot_id or "").strip()
+    locked_id = locked_reschedule_slot_id(current)
     if not locked_id:
         raise AppError(
             status_code=422,
@@ -3568,7 +3570,7 @@ async def reschedule_redcliffe_participant_booking(
             message="Blood collection slot has not been locked",
         )
 
-    locked_id = (current.collection_time_slot_id or "").strip()
+    locked_id = locked_reschedule_slot_id(current)
     if not locked_id:
         raise AppError(
             status_code=422,
