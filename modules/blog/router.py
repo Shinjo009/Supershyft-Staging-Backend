@@ -20,7 +20,7 @@ from modules.blog.dependencies import BlogActor, get_current_author, get_optiona
 
 from modules.blog.errors import ApiError
 
-from modules.blog.schemas import CategoryWrite, PostWrite
+from modules.blog.schemas import AuthorUpdate, AuthorWrite, CategoryWrite, PostWrite
 
 from modules.blog.service import BlogService
 
@@ -263,6 +263,78 @@ async def delete_category(
 ):
 
     data = await service.delete_category(db, category_id)
+
+    await db.commit()
+
+    return success_response(data)
+
+
+
+
+
+@router.get("/authors")
+
+async def list_authors(
+
+    db: AsyncSession = Depends(get_db),
+
+    author: BlogActor = Depends(get_current_author),
+
+    service: BlogService = Depends(get_blog_service),
+
+):
+
+    data = await service.list_authors(db, author)
+
+    await db.commit()
+
+    return success_response(data)
+
+
+
+
+
+@router.post("/authors", status_code=status.HTTP_201_CREATED)
+
+async def create_author(
+
+    body: AuthorWrite,
+
+    db: AsyncSession = Depends(get_db),
+
+    author: BlogActor = Depends(get_current_author),
+
+    service: BlogService = Depends(get_blog_service),
+
+):
+
+    data = await service.create_author(db, body, author)
+
+    await db.commit()
+
+    return success_response(data)
+
+
+
+
+
+@router.put("/authors/{author_id}")
+
+async def update_author(
+
+    author_id: int,
+
+    body: AuthorUpdate,
+
+    db: AsyncSession = Depends(get_db),
+
+    author: BlogActor = Depends(get_current_author),
+
+    service: BlogService = Depends(get_blog_service),
+
+):
+
+    data = await service.update_author(db, author_id, body, author)
 
     await db.commit()
 

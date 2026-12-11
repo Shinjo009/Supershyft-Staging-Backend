@@ -121,15 +121,10 @@ async def test_blog_dashboard_auth_and_own_post_writes(async_client, test_db_ses
     assert public_detail.status_code == 200, public_detail.text
     post = public_detail.json()["data"]["post"]
     assert post["title"] == "Owned story"
-    colliding_admin = (
-        await test_db_session.execute(select(Employee).where(Employee.employee_id == first_id))
-    ).scalar_one_or_none()
-    admin_role = colliding_admin.role if colliding_admin is not None else None
-    admin_role_text = admin_role.value if isinstance(admin_role, EmployeeRole) else str(admin_role or "")
-    if colliding_admin is not None and admin_role_text == EmployeeRole.admin.value:
-        assert post["author_name"] == (colliding_admin.name or "").strip()
-    else:
-        assert post["author_name"] == "Author One"
+    # Partner-authored posts use the partner author name (even if an employee
+    # row happens to share the same numeric id as authors.partner_id).
+    assert post["author_name"] == "Author One"
+    assert post["author_role"] == "author"
     assert post["status"] == "published"
     assert post["focus_keyword"] == "AI, small habits"
 

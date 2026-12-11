@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+
+from common.validation import OptionalPhoneStr, SafeDisplayName, StatusStr
 
 
 class PostWrite(BaseModel):
@@ -15,6 +17,7 @@ class PostWrite(BaseModel):
         examples=[[{"tag": "p", "content": "Hello", "marks": []}]],
     )
     category_id: int | None = None
+    author_id: int | None = None
     slug: str | None = None
     description: str | None = None
     thumbnail_url: str | None = None
@@ -31,6 +34,7 @@ class PostWrite(BaseModel):
                     "title": "string",
                     "content": [{"tag": "p", "content": "Hello", "marks": []}],
                     "category_id": 0,
+                    "author_id": 1,
                     "slug": "string",
                     "description": "string",
                     "thumbnail_url": "string",
@@ -55,3 +59,32 @@ class PostWrite(BaseModel):
 
 class CategoryWrite(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
+
+
+class AuthorWrite(BaseModel):
+    name: SafeDisplayName
+    phone: OptionalPhoneStr = None
+    email: EmailStr | None = Field(default=None, max_length=254)
+    status: Optional[StatusStr] = "active"
+
+    @model_validator(mode="after")
+    def require_phone_or_email(self) -> AuthorWrite:
+        has_phone = self.phone is not None and str(self.phone).strip() != ""
+        has_email = self.email is not None and str(self.email).strip() != ""
+        if not has_phone and not has_email:
+            raise ValueError("Provide at least one of phone or email")
+        return self
+
+
+class AuthorUpdate(BaseModel):
+    name: SafeDisplayName
+    phone: OptionalPhoneStr = None
+    email: EmailStr | None = Field(default=None, max_length=254)
+
+    @model_validator(mode="after")
+    def require_phone_or_email(self) -> AuthorUpdate:
+        has_phone = self.phone is not None and str(self.phone).strip() != ""
+        has_email = self.email is not None and str(self.email).strip() != ""
+        if not has_phone and not has_email:
+            raise ValueError("Provide at least one of phone or email")
+        return self
