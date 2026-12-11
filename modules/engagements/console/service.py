@@ -931,8 +931,40 @@ class ConsoleService:
             endpoint=f"/engagements/{engagement_id}/console/participants/{user_id}/book",
         )
 
+        # BK-9: claim the participant before any lab I/O so two devices can't both book it.
+        from modules.bookings.booking_fulfillment import (
+            release_manual_booking_claim,
+            try_claim_manual_booking,
+        )
+
+        prior_fulfillment_status = participant.booking_fulfillment_status
+        if not await try_claim_manual_booking(db, engagement_participant_id=engagement_participant_id):
+            raise AppError(
+                status_code=409,
+                error_code="BOOKING_IN_PROGRESS",
+                message=(
+                    "A lab booking for this participant is already in progress. Wait a few minutes "
+                    "and refresh before trying again."
+                ),
+            )
+        await db.refresh(participant, ["booking_fulfillment_status", "booking_fulfillment_updated_at"])
+        # The claim holds the row lock: a booking another device finished meanwhile is visible now.
+        if await has_active_booking(db, participant):
+            raise AppError(
+                status_code=409,
+                error_code="BOOKING_ALREADY_EXISTS",
+                message="A Healthians booking already exists for this participant",
+            )
+
+        async def _release_claim() -> None:
+            await release_manual_booking_claim(
+                db,
+                engagement_participant_id=engagement_participant_id,
+                prior_status=prior_fulfillment_status,
+            )
+
         # Persist barcode before Healthians I/O so it survives API outages / booking failures.
-        # release_request_transaction commits this write.
+        # release_request_transaction commits this write (and the claim).
         await self._repository.update_participant_barcode(
             db,
             engagement_participant_id=engagement_participant_id,
@@ -949,6 +981,7 @@ class ConsoleService:
                 user_id,
                 exc,
             )
+            await _release_claim()
             return _console_book_barcode_soft_success(
                 engagement_participant_id=engagement_participant_id,
                 user_id=user_id,
@@ -991,6 +1024,7 @@ class ConsoleService:
                 status="failed",
                 error_message=str(exc),
             )
+            await _release_claim()
             return _console_book_barcode_soft_success(
                 engagement_participant_id=engagement_participant_id,
                 user_id=user_id,
@@ -1000,6 +1034,7 @@ class ConsoleService:
 
         if not serviceability_response.get("status"):
             message = serviceability_response.get("message") or "Location is not serviceable"
+            await _release_claim()
             _raise_console_book_partner_error_after_barcode_saved(
                 message,
                 error_code="LOCATION_NOT_SERVICEABLE",
@@ -1009,6 +1044,7 @@ class ConsoleService:
         zone_data = serviceability_response.get("data") or {}
         zone_id_raw = zone_data.get("zone_id")
         if zone_id_raw is None:
+            await _release_claim()
             _raise_console_book_partner_error_after_barcode_saved(
                 "Serviceability response did not include zone_id",
                 error_code="LOCATION_NOT_SERVICEABLE",
@@ -1075,6 +1111,8 @@ class ConsoleService:
                     response_payload=booking_response,
                     error_message=booking_response.get("message"),
                 )
+                # Healthians rejected the booking: nothing was created, a retry is safe.
+                await _release_claim()
                 _raise_console_book_partner_error_after_barcode_saved(
                     booking_response.get("message") or "Healthians booking failed",
                     error_code="HEALTHIANS_BOOKING_FAILED",
@@ -1109,12 +1147,16 @@ class ConsoleService:
                 status="failed",
                 error_message=str(exc),
             )
-            return _console_book_barcode_soft_success(
+            # createBooking was sent and the outcome is unknown (timeout etc.): keep the claim so an
+            # immediate retry can't create a second booking. It goes stale after 15 minutes.
+            outcome_unknown = _console_book_barcode_soft_success(
                 engagement_participant_id=engagement_participant_id,
                 user_id=user_id,
                 barcode=trimmed_barcode,
                 internal_reason=str(exc),
             )
+            outcome_unknown["booking_outcome_unknown"] = True
+            return outcome_unknown
 
         if sync_collection_to_now is None:
             effective_sync_collection = (

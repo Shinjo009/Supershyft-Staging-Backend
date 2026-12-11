@@ -1320,3 +1320,141 @@ async def test_console_cancel_enforces_org_manager_department_scope(
 
     assert response.status_code == 403
     mock_cancel.assert_not_awaited()
+
+
+async def _fulfillment_status(test_db_session, engagement_participant_id: int):
+    return (
+        await test_db_session.execute(
+            text(
+                "SELECT booking_fulfillment_status FROM engagement_participants "
+                "WHERE engagement_participant_id = :id"
+            ),
+            {"id": engagement_participant_id},
+        )
+    ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_console_camp_book_rejects_second_device_while_booking_in_flight(
+    async_client, test_db_session, monkeypatch
+):
+    """BK-9: another device's booking for the same participant is mid-call to Healthians."""
+    from datetime import timezone
+
+    monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum-key")
+    await _seed_minimal_camp_book(
+        test_db_session,
+        engagement_id=7130,
+        engagement_code="CAMP7130",
+        engagement_participant_id=96030,
+        user_id=93130,
+        employee_id=650,
+    )
+    participant = await test_db_session.get(EngagementParticipant, 96030)
+    participant.booking_fulfillment_status = "in_progress"
+    participant.booking_fulfillment_updated_at = datetime.now(timezone.utc)
+    blood_row = await get_current_blood_booking(test_db_session, engagement_participant_id=96030)
+    blood_row.barcode = "BC-DEVICE-A"
+    await test_db_session.commit()
+
+    mock_create = AsyncMock()
+    with patch(
+        "modules.engagements.console.service.healthians_client.create_booking_v3", mock_create
+    ), patch(
+        "modules.engagements.console.service.healthians_client.get_access_token",
+        AsyncMock(return_value="token"),
+    ):
+        response = await async_client.post(
+            "/engagements/7130/console/participants/93130/book",
+            json={"barcode": "BC-DEVICE-B"},
+            headers=_auth_header(650),
+        )
+
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "BOOKING_IN_PROGRESS"
+    mock_create.assert_not_awaited()
+    test_db_session.expire_all()
+    blood_row = await get_current_blood_booking(test_db_session, engagement_participant_id=96030)
+    assert blood_row.barcode == "BC-DEVICE-A"
+
+
+@pytest.mark.asyncio
+async def test_console_camp_book_unknown_outcome_blocks_immediate_retry(
+    async_client, test_db_session, monkeypatch
+):
+    """BK-9: createBooking timed out (it may exist at Healthians), so a retry must not rebook."""
+    monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum-key")
+    await _seed_minimal_camp_book(
+        test_db_session,
+        engagement_id=7131,
+        engagement_code="CAMP7131",
+        engagement_participant_id=96031,
+        user_id=93131,
+        employee_id=651,
+    )
+    serviceable = AsyncMock(return_value={"status": True, "data": {"zone_id": 42}, "message": "ok"})
+    timeout = AsyncMock(side_effect=RuntimeError("read timeout"))
+    with patch(
+        "modules.engagements.console.service.healthians_client.check_serviceability_by_location_v2",
+        serviceable,
+    ), patch(
+        "modules.engagements.console.service.healthians_client.create_booking_v3", timeout
+    ), patch(
+        "modules.engagements.console.service.healthians_client.get_access_token",
+        AsyncMock(return_value="token"),
+    ):
+        first = await async_client.post(
+            "/engagements/7131/console/participants/93131/book",
+            json={"barcode": "BC96031"},
+            headers=_auth_header(651),
+        )
+    assert first.status_code == 200
+    assert first.json()["data"]["booking_outcome_unknown"] is True
+    assert await _fulfillment_status(test_db_session, 96031) == "in_progress"
+
+    retry_create = AsyncMock(return_value={"status": True, "booking_id": "1715800001"})
+    with patch(
+        "modules.engagements.console.service.healthians_client.create_booking_v3", retry_create
+    ), patch(
+        "modules.engagements.console.service.healthians_client.get_access_token",
+        AsyncMock(return_value="token"),
+    ):
+        retry = await async_client.post(
+            "/engagements/7131/console/participants/93131/book",
+            json={"barcode": "BC96031"},
+            headers=_auth_header(651),
+        )
+    assert retry.status_code == 409
+    assert retry.json()["error_code"] == "BOOKING_IN_PROGRESS"
+    retry_create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_console_camp_book_rejection_releases_claim(async_client, test_db_session, monkeypatch):
+    """BK-9: a definite Healthians rejection restores the prior status so a retry can book."""
+    monkeypatch.setattr(settings, "HEALTHIANS_CHECKSUM_KEY", "test-checksum-key")
+    await _seed_minimal_camp_book(
+        test_db_session,
+        engagement_id=7132,
+        engagement_code="CAMP7132",
+        engagement_participant_id=96032,
+        user_id=93132,
+        employee_id=652,
+    )
+    with patch(
+        "modules.engagements.console.service.healthians_client.check_serviceability_by_location_v2",
+        AsyncMock(return_value={"status": True, "data": {"zone_id": 42}, "message": "ok"}),
+    ), patch(
+        "modules.engagements.console.service.healthians_client.create_booking_v3",
+        AsyncMock(return_value={"status": False, "message": "Invalid barcode"}),
+    ), patch(
+        "modules.engagements.console.service.healthians_client.get_access_token",
+        AsyncMock(return_value="token"),
+    ):
+        response = await async_client.post(
+            "/engagements/7132/console/participants/93132/book",
+            json={"barcode": "BC96032"},
+            headers=_auth_header(652),
+        )
+    assert response.status_code == 422
+    assert await _fulfillment_status(test_db_session, 96032) is None

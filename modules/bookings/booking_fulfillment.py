@@ -68,6 +68,63 @@ async def try_claim_fulfillment_in_progress(
     return row is not None
 
 
+async def try_claim_manual_booking(
+    db: AsyncSession,
+    *,
+    engagement_participant_id: int,
+) -> bool:
+    """Claim a participant for a staff-initiated lab booking (camp barcode booking).
+
+    Compare-and-set to ``in_progress`` unless another booking is already in flight (pending or
+    in_progress and updated within ``FULFILLMENT_IN_FLIGHT_STALE_AFTER``). The UPDATE takes the
+    row lock, so two devices booking the same participant serialize and the second gets False.
+    """
+    now = datetime.now(timezone.utc)
+    status = EngagementParticipant.booking_fulfillment_status
+    updated_at = EngagementParticipant.booking_fulfillment_updated_at
+    in_flight = status.in_((BOOKING_FULFILLMENT_PENDING, BOOKING_FULFILLMENT_IN_PROGRESS))
+    stale = and_(updated_at.is_not(None), updated_at < now - FULFILLMENT_IN_FLIGHT_STALE_AFTER)
+    stmt = (
+        update(EngagementParticipant)
+        .where(
+            and_(
+                EngagementParticipant.engagement_participant_id == engagement_participant_id,
+                or_(status.is_(None), ~in_flight, stale),
+            )
+        )
+        .values(booking_fulfillment_status=BOOKING_FULFILLMENT_IN_PROGRESS, booking_fulfillment_updated_at=now)
+        .returning(EngagementParticipant.engagement_participant_id)
+        .execution_options(synchronize_session=False)
+    )
+    return (await db.execute(stmt)).first() is not None
+
+
+async def release_manual_booking_claim(
+    db: AsyncSession,
+    *,
+    engagement_participant_id: int,
+    prior_status: str | None,
+) -> None:
+    """Undo ``try_claim_manual_booking`` after a definite "not booked" outcome, and commit.
+
+    Only for outcomes where the lab certainly holds no booking; when the outcome is unknown
+    (timeout after createBooking was sent) keep the claim so a retry waits out the stale window.
+    """
+    now = datetime.now(timezone.utc)
+    await db.execute(
+        update(EngagementParticipant)
+        .where(
+            and_(
+                EngagementParticipant.engagement_participant_id == engagement_participant_id,
+                EngagementParticipant.booking_fulfillment_status == BOOKING_FULFILLMENT_IN_PROGRESS,
+            )
+        )
+        .values(booking_fulfillment_status=prior_status, booking_fulfillment_updated_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
 async def set_fulfillment_outcome(
     db: AsyncSession,
     *,
