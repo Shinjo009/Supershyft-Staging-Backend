@@ -501,7 +501,16 @@ class ReportsService:
         ip_address: str,
         user_agent: str,
         endpoint: str,
+        fetch_outcome: dict[str, Any] | None = None,
     ) -> Any:
+        """Resolve blood parameters for one assessment.
+
+        ``fetch_outcome``, when given, is filled with ``provider_fetch``: ``"cached"`` (served from
+        stored data), ``"fetched"`` (provider returned usable data, now stored) or ``"unavailable"``
+        (no record id / provider had no data; any stored data was left as it was).
+        """
+        outcome = fetch_outcome if fetch_outcome is not None else {}
+        outcome["provider_fetch"] = "unavailable"
         assessment_row = await self._assessments_repository.get_instance_for_user_with_engagement(
             db,
             assessment_instance_id=assessment_id,
@@ -567,6 +576,7 @@ class ReportsService:
 
         use_cache = reload != 1 and has_usable_provider_blood_parameters(cached_blob)
         if use_cache:
+            outcome["provider_fetch"] = "cached"
             return await self._blood_read_service.build_from_canonical_or_legacy_provider(
                 db=db,
                 blood_parameters=cached_blob,
@@ -609,6 +619,7 @@ class ReportsService:
                 )
                 cached = merged_blood_parameters_blob(refreshed)
                 if has_usable_provider_blood_parameters(cached):
+                    outcome["provider_fetch"] = "fetched"
                     return await self._blood_read_service.build_from_canonical_or_legacy_provider(
                         db=db,
                         blood_parameters=cached,

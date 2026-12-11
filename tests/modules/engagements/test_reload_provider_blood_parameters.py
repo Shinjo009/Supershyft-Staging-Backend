@@ -141,6 +141,7 @@ async def test_reload_provider_blood_parameters_calls_reports_with_reload(
 
     async def _fake_get_blood_parameters_for_user(db, **kwargs):
         captured.update(kwargs)
+        kwargs["fetch_outcome"]["provider_fetch"] = "fetched"
         return []
 
     mock_reports = MagicMock()
@@ -173,3 +174,74 @@ async def test_reload_provider_blood_parameters_calls_reports_with_reload(
     assert captured.get("load_from") == "provider"
     assert captured.get("user_id") == participant_id
     assert captured.get("assessment_id") == 88302
+
+
+@pytest.mark.asyncio
+async def test_reload_not_counted_when_provider_fetch_failed_but_old_data_kept(
+    async_client,
+    fastapi_app,
+    test_db_session,
+    monkeypatch,
+):
+    """JRN-6: an old stored blob surviving a failed provider fetch is not a successful reload."""
+    engagement_id = 88304
+    admin_id = 88304
+    participant_id = 88305
+    await seed_employee(test_db_session, employee_id=admin_id)
+    await _seed_engagement(test_db_session, engagement_id=engagement_id, type_code="reload_blood_stale")
+    test_db_session.add(
+        User(user_id=participant_id, age=30, phone=f"{participant_id:010d}", status="active", first_name="S")
+    )
+    await test_db_session.flush()
+    test_db_session.add(
+        EngagementParticipant(
+            engagement_participant_id=88304,
+            engagement_id=engagement_id,
+            user_id=participant_id,
+            booked_by_user_id=participant_id,
+        )
+    )
+    test_db_session.add(
+        AssessmentInstance(
+            assessment_instance_id=88304,
+            user_id=participant_id,
+            engagement_id=engagement_id,
+            package_id=engagement_id,
+            status="active",
+            metsights_record_id="019ff02b-61cb-c3ef-fb11-4ac26a8e4304",
+        )
+    )
+    await test_db_session.commit()
+
+    async def _fake_get_blood_parameters_for_user(db, **kwargs):
+        kwargs["fetch_outcome"]["provider_fetch"] = "unavailable"
+        return []
+
+    mock_reports = MagicMock()
+    mock_reports.get_blood_parameters_for_user = AsyncMock(side_effect=_fake_get_blood_parameters_for_user)
+    fastapi_app.dependency_overrides[get_reports_service] = lambda: mock_reports
+    monkeypatch.setattr(
+        "modules.reports.blood_booking_reports.get_current_report_root",
+        AsyncMock(return_value=MagicMock()),
+    )
+    # The previously stored blob is still usable.
+    monkeypatch.setattr(
+        "modules.reports.blood_parameters_schemas.has_usable_provider_blood_parameters",
+        lambda _blob: True,
+    )
+    try:
+        response = await async_client.post(
+            f"/engagements/{engagement_id}/participants/reload-provider-blood-parameters",
+            headers=_auth_header(admin_id),
+            json={"user_ids": [participant_id]},
+        )
+    finally:
+        fastapi_app.dependency_overrides.pop(get_reports_service, None)
+
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["reloaded"] == 0
+    assert body["skipped"] == 1
+    detail = body["details"][0]
+    assert detail["action"] == "skipped"
+    assert "previously stored blood data was kept" in detail["reason"]

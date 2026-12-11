@@ -4180,6 +4180,7 @@ class EngagementsService:
             gender = getattr(user, "gender", None)
 
             try:
+                fetch_outcome: dict[str, Any] = {}
                 await reports_service.get_blood_parameters_for_user(
                     db,
                     assessment_id=int(assessment_instance.assessment_instance_id),
@@ -4192,6 +4193,7 @@ class EngagementsService:
                     ip_address=ip_address,
                     user_agent=user_agent,
                     endpoint=endpoint,
+                    fetch_outcome=fetch_outcome,
                 )
                 await db.flush()
                 blood_root = await get_current_report_root(
@@ -4199,7 +4201,11 @@ class EngagementsService:
                     user_id=user_id,
                     engagement_id=engagement_id,
                 )
-                if has_usable_provider_blood_parameters(merged_blood_parameters_blob(blood_root)):
+                # Count a reload only when the provider actually returned data now; an older stored
+                # blob surviving a failed fetch is not a successful reload (JRN-6).
+                if fetch_outcome.get("provider_fetch") == "fetched" and has_usable_provider_blood_parameters(
+                    merged_blood_parameters_blob(blood_root)
+                ):
                     reloaded += 1
                     details.append(
                         {
@@ -4216,7 +4222,11 @@ class EngagementsService:
                             "user_id": user_id,
                             "engagement_id": engagement_id,
                             "action": "skipped",
-                            "reason": "provider blood data unavailable after reload",
+                            "reason": (
+                                "provider blood data unavailable; previously stored blood data was kept"
+                                if has_usable_provider_blood_parameters(merged_blood_parameters_blob(blood_root))
+                                else "provider blood data unavailable after reload"
+                            ),
                         }
                     )
             except AppError as exc:
