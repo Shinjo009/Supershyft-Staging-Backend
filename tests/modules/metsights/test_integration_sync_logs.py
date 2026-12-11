@@ -526,3 +526,119 @@ async def test_push_questionnaires_rejects_empty_categories(async_client, test_d
         json={"package_id": 9742, "categories": []},
     )
     assert response.status_code == 422
+
+
+async def _seed_one_push_instance(test_db_session, *, engagement_id: int, package_id: int, user_id: int,
+                                  instance_id: int, progress_status: str | None):
+    from modules.assessments.models import AssessmentCategoryProgress
+
+    await _seed_employee(test_db_session, user_id=engagement_id)
+    await _seed_push_engagement(test_db_session, engagement_id=engagement_id, package_id=package_id)
+    await _seed_user(test_db_session, user_id=user_id)
+    test_db_session.add(
+        AssessmentInstance(
+            assessment_instance_id=instance_id,
+            user_id=user_id,
+            package_id=package_id,
+            engagement_id=engagement_id,
+            status="active",
+            metsights_record_id=f"MS-JRN-{instance_id}",
+        )
+    )
+    test_db_session.add(
+        QuestionnaireResponse(
+            assessment_instance_id=instance_id,
+            question_id=1,
+            category_ids=[1],
+            answer={"value": 175.0, "unit": "0"},
+        )
+    )
+    await test_db_session.flush()
+    if progress_status is not None:
+        test_db_session.add(
+            AssessmentCategoryProgress(
+                assessment_instance_id=instance_id, category_id=1, status=progress_status, is_submitted=False
+            )
+        )
+    await test_db_session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("progress_status,expect_complete", [(None, False), ("incomplete", False), ("complete", True)])
+async def test_admin_push_marks_complete_only_for_locally_complete_categories(
+    async_client, test_db_session, monkeypatch, progress_status, expect_complete
+):
+    """JRN-4/JRN-3: is_complete only for complete local categories; those become is_submitted."""
+    from modules.assessments.models import AssessmentCategoryProgress
+
+    n = {None: 9741, "incomplete": 9751, "complete": 9761}[progress_status]
+    monkeypatch.setattr(settings, "METSIGHTS_API_KEY", "test-key")
+    await _seed_one_push_instance(
+        test_db_session, engagement_id=n, package_id=n + 1, user_id=n + 2, instance_id=n + 3,
+        progress_status=progress_status,
+    )
+    bodies: dict[str, dict] = {}
+
+    async def _fake_upsert(self, *, record_id: str, resource: str, body: dict):
+        bodies[resource] = dict(body)
+        return {}
+
+    async def _fake_options(self, *, record_id: str, resource: str):
+        return {}
+
+    monkeypatch.setattr("modules.metsights.service.MetsightsService.upsert_record_subresource", _fake_upsert)
+    monkeypatch.setattr("modules.metsights.service.MetsightsService.options_record_subresource", _fake_options)
+
+    response = await async_client.post(
+        f"/engagements/{n}/push-questionnaires",
+        headers=_employee_auth_header(n),
+        json={"package_id": n + 1, "assessment_instance_id": n + 3},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["pushed"] == 1
+    assert ("is_complete" in bodies["physical-measurement"]) is expect_complete
+
+    if progress_status is not None:
+        test_db_session.expire_all()
+        progress = (
+            await test_db_session.execute(
+                select(AssessmentCategoryProgress).where(AssessmentCategoryProgress.assessment_instance_id == n + 3)
+            )
+        ).scalar_one()
+        assert bool(progress.is_submitted) is expect_complete
+
+
+@pytest.mark.asyncio
+async def test_admin_push_counts_rejected_sections_as_errors(async_client, test_db_session, monkeypatch, caplog):
+    """JRN-3: Metsights rejecting every section is an error with the section named, not a skip."""
+    n = 9771
+    monkeypatch.setattr(settings, "METSIGHTS_API_KEY", "test-key")
+    await _seed_one_push_instance(
+        test_db_session, engagement_id=n, package_id=n + 1, user_id=n + 2, instance_id=n + 3,
+        progress_status="complete",
+    )
+
+    async def _failing_upsert(self, *, record_id: str, resource: str, body: dict):
+        raise RuntimeError("Metsights 400")
+
+    async def _fake_options(self, *, record_id: str, resource: str):
+        return {}
+
+    monkeypatch.setattr("modules.metsights.service.MetsightsService.upsert_record_subresource", _failing_upsert)
+    monkeypatch.setattr("modules.metsights.service.MetsightsService.options_record_subresource", _fake_options)
+
+    response = await async_client.post(
+        f"/engagements/{n}/push-questionnaires",
+        headers=_employee_auth_header(n),
+        json={"package_id": n + 1, "assessment_instance_id": n + 3},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["pushed"] == 0
+    assert data["skipped"] == 0
+    assert data["errors"] == 1
+    detail = data["details"][0]
+    assert detail["section_errors"] == ["physical-measurement"]
+    assert detail["reason"] == "section_errors"
+    # Health values must not reach the logs; field names are enough to debug.
+    assert "175" not in caplog.text

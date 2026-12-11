@@ -1564,10 +1564,13 @@ class MetsightsSyncService:
         skipped_sections: list[str],
         section_errors: list[str] | None = None,
         categories: list[str] | None = None,
+        complete_resources: set[str] | None = None,
     ) -> None:
         """Push merged questionnaire fields to Metsights sub-resources for one record.
 
         When *categories* is set, only those resource keys are patched.
+        When *complete_resources* is set, ``is_complete`` is sent only for those resources
+        (the ones whose local category is complete); ``None`` keeps the submit-path behaviour.
         """
 
         mrid = (record_id or "").strip()
@@ -1619,9 +1622,14 @@ class MetsightsSyncService:
                     )
                     return
             payload = _prepare_anthropometry_payload(payload)
-            if mark_complete and resource in _METSIGHTS_QUESTIONNAIRE_RESOURCES:
+            if (
+                mark_complete
+                and resource in _METSIGHTS_QUESTIONNAIRE_RESOURCES
+                and (complete_resources is None or resource in complete_resources)
+            ):
                 payload["is_complete"] = True
-            logger.info("Pushing to Metsights %s for record %s: %s", resource, mrid, payload)
+            # Field names only: the values are participant health data.
+            logger.info("Pushing to Metsights %s for record %s: fields=%s", resource, mrid, sorted(payload))
 
             sync_log_id = await persist_integration_sync_log_isolated(
                 provider="metsights",
@@ -1649,11 +1657,11 @@ class MetsightsSyncService:
                     error_message=str(exc),
                 )
                 logger.warning(
-                    "Metsights push %s for record %s failed: %s — payload was: %s",
+                    "Metsights push %s for record %s failed: %s (fields=%s)",
                     resource,
                     mrid,
                     exc,
-                    payload,
+                    sorted(payload),
                 )
                 if section_errors is not None:
                     section_errors.append(resource)
@@ -1861,7 +1869,8 @@ class MetsightsSyncService:
 
         Unlike ``push_questionnaire_to_metsights_for_submit`` this skips user
         ownership checks so employees can push on behalf of participants.
-        Does NOT set ``is_complete`` since this is a data push, not a final submit.
+        ``is_complete`` is sent only for sections whose local category is complete, and those
+        categories are marked ``is_submitted`` once Metsights accepts them.
         Each section is pushed independently so one failure does not block others.
         Returns a summary dict; never raises on empty responses (just reports skipped).
 
@@ -1948,6 +1957,9 @@ class MetsightsSyncService:
         patched: list[str] = []
         skipped_sections: list[str] = []
         section_errors: list[str] = []
+        complete_resources = await self._locally_complete_category_keys(
+            db, assessment_instance_ids=effective_source_ids
+        )
 
         await self._patch_metsights_sections(
             db=db,
@@ -1962,6 +1974,7 @@ class MetsightsSyncService:
             skipped_sections=skipped_sections,
             section_errors=section_errors,
             categories=categories,
+            complete_resources=complete_resources,
         )
 
         if type_code in ("1", "2") and instance.engagement_id is not None:
@@ -1986,18 +1999,68 @@ class MetsightsSyncService:
                         skipped_sections=skipped_sections,
                         section_errors=section_errors,
                         categories=categories,
+                        complete_resources=complete_resources,
                     )
 
         if patched:
-            pass
+            await self._mark_categories_submitted(
+                db,
+                assessment_instance_id=assessment_instance_id,
+                category_keys=set(patched) & complete_resources,
+            )
 
-        return {
+        result: dict[str, Any] = {
             "assessment_instance_id": assessment_instance_id,
             "metsights_record_id": mrid,
             "pushed": len(patched) > 0,
             "resources_patched": patched,
             "section_errors": section_errors,
         }
+        if not patched:
+            result["reason"] = "section_errors" if section_errors else "no_sections_to_push"
+        return result
+
+    async def _locally_complete_category_keys(
+        self, db: AsyncSession, *, assessment_instance_ids: list[int]
+    ) -> set[str]:
+        """Metsights category keys that are complete locally on any of the given instances."""
+        if not assessment_instance_ids:
+            return set()
+        rows = await db.execute(
+            select(QuestionnaireCategory.category_key)
+            .join(
+                AssessmentCategoryProgress,
+                AssessmentCategoryProgress.category_id == QuestionnaireCategory.category_id,
+            )
+            .where(
+                AssessmentCategoryProgress.assessment_instance_id.in_(assessment_instance_ids),
+                AssessmentCategoryProgress.status == "complete",
+                QuestionnaireCategory.category_of == "metsights",
+            )
+        )
+        return {str(k).strip() for (k,) in rows.all() if k}
+
+    async def _mark_categories_submitted(
+        self, db: AsyncSession, *, assessment_instance_id: int, category_keys: set[str]
+    ) -> None:
+        if not category_keys:
+            return
+        rows = await db.execute(
+            select(AssessmentCategoryProgress)
+            .join(
+                QuestionnaireCategory,
+                QuestionnaireCategory.category_id == AssessmentCategoryProgress.category_id,
+            )
+            .where(
+                AssessmentCategoryProgress.assessment_instance_id == int(assessment_instance_id),
+                QuestionnaireCategory.category_key.in_(sorted(category_keys)),
+                QuestionnaireCategory.category_of == "metsights",
+            )
+        )
+        for progress in rows.scalars().all():
+            if not progress.is_submitted:
+                progress.is_submitted = True
+        await db.flush()
 
     # ------------------------------------------------------------------
     # Strategy-based push (category-level submit)

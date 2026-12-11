@@ -705,9 +705,12 @@ class EngagementAssessmentPackagesService:
                     )
                     if result.get("pushed"):
                         pushed += 1
-                        details.append(result)
+                    elif result.get("section_errors"):
+                        # Metsights rejected every section we tried: that is a failure, not a skip.
+                        errors_count += 1
                     else:
                         skipped += 1
+                    details.append(result)
                 except Exception as exc:
                     logger.exception(
                         "Push questionnaire failed for instance_id=%s engagement_id=%s package_id=%s",
