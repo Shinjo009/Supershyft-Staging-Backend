@@ -176,3 +176,34 @@ async def test_overview_summary_cache_miss_after_ttl(async_client, test_db_sessi
         headers=headers,
     )
     assert second.json()["meta"]["cached"] is False
+
+
+@pytest.mark.asyncio
+async def test_overview_summary_does_not_open_extra_sessions(
+    test_db_session, monkeypatch
+):
+    """Pool-safe: summary must use the passed session only (no AsyncSessionLocal)."""
+    import modules.dashboard.overview_summary as summary_mod
+    from modules.dashboard.overview_summary import build_command_overview_summary
+
+    def _forbid_extra_session(*_args, **_kwargs):
+        raise AssertionError(
+            "overview-summary must not open AsyncSessionLocal sessions"
+        )
+
+    assert not hasattr(summary_mod, "AsyncSessionLocal")
+    monkeypatch.setattr(
+        "db.session.AsyncSessionLocal",
+        _forbid_extra_session,
+    )
+
+    data, meta = await build_command_overview_summary(
+        test_db_session,
+        period="this_week",
+        from_date=None,
+        to_date=None,
+    )
+    assert "notification_health" in data
+    assert "action_center" in data
+    assert meta["cached"] is False
+    assert "generated_at" in meta
