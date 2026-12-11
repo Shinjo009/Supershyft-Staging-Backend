@@ -50,7 +50,9 @@ from modules.reports.blood_report_archival import (
     diagnostic_report_url_to_persist,
     is_persistable_blood_report_url,
     resolve_blood_report_archive_result,
+    trusted_blood_s3_key,
 )
+from modules.reports.report_download_url import resolve_report_download_url
 from modules.reports.healthians_booking_resolver import (
     HealthiansBookingSource,
     is_known_invalid_healthians_booking_id,
@@ -159,6 +161,43 @@ _BIO_AI_METSIGHTS_REPORT_URL_OVERRIDES: dict[str, str] = {
         "https://api.supershyft.com/media/bio-ai/9e529ee782984068813c511f7b944e26.pdf"
     ),
 }
+
+
+# App "Download" buttons get a short-lived private S3 link when the report has a
+# trusted S3 copy; otherwise the stored legacy URL. Never persist the result.
+APP_REPORT_DOWNLOAD_EXPIRY_SECONDS = 300
+BIO_AI_DOWNLOAD_FILENAME = "Bio-AI-Health-Report.pdf"
+BLOOD_DOWNLOAD_FILENAME = "Blood-Report.pdf"
+
+
+def _app_bio_ai_download_url(report_url: str, stored_s3_key: str | None) -> str:
+    from modules.bioai_report.pdf_registration import trusted_s3_key_for_existing_report
+
+    key, _ = trusted_s3_key_for_existing_report(
+        report_url=report_url, stored_s3_key=stored_s3_key
+    )
+    return (
+        resolve_report_download_url(
+            s3_key=key,
+            legacy_url=report_url,
+            filename=BIO_AI_DOWNLOAD_FILENAME,
+            expires_in=APP_REPORT_DOWNLOAD_EXPIRY_SECONDS,
+        )
+        or report_url
+    )
+
+
+def _app_blood_download_url(report_url: str, stored_s3_key: str | None) -> str:
+    key = trusted_blood_s3_key(report_url, stored_s3_key)
+    return (
+        resolve_report_download_url(
+            s3_key=key,
+            legacy_url=report_url,
+            filename=BLOOD_DOWNLOAD_FILENAME,
+            expires_in=APP_REPORT_DOWNLOAD_EXPIRY_SECONDS,
+        )
+        or report_url
+    )
 
 
 class ReportsService:
@@ -720,10 +759,13 @@ class ReportsService:
                 session_id=None,
             )
             report_urls = all_urls if all_urls else [cached.strip()]
+            download_url = _app_blood_download_url(
+                cached.strip(), getattr(blood_root, "diagnostic_report_s3_key", None)
+            )
             return DiagnosticPdfResponse(
                 assessment_id=assessment_id,
-                report_url=cached.strip(),
-                report_urls=report_urls,
+                report_url=download_url,
+                report_urls=[download_url if u == cached.strip() else u for u in report_urls],
             )
 
         record_id = (assessment_instance.metsights_record_id or "").strip()
@@ -888,10 +930,11 @@ class ReportsService:
                 engagement_participant_id=participant.engagement_participant_id,
             )
         report_urls = all_urls if all_urls else ([url_to_store] if url_to_store else [])
+        download_url = _app_blood_download_url(url_to_store, s3_key_to_store)
         return DiagnosticPdfResponse(
             assessment_id=assessment_id,
-            report_url=url_to_store,
-            report_urls=report_urls,
+            report_url=download_url,
+            report_urls=[download_url if u == url_to_store else u for u in report_urls],
         )
 
     async def get_bio_ai_pdf_for_user(
@@ -953,6 +996,10 @@ class ReportsService:
                 session_id=None,
             )
             report_url = _BIO_AI_METSIGHTS_REPORT_URL_OVERRIDES.get(cached.strip(), cached.strip())
+            if report_url == cached.strip():
+                report_url = _app_bio_ai_download_url(
+                    report_url, getattr(existing_report, "report_s3_key", None)
+                )
             return BioAiPdfResponse(assessment_id=assessment_id, report_url=report_url)
 
         record_id = (assessment_instance.metsights_record_id or "").strip()
@@ -1011,7 +1058,10 @@ class ReportsService:
             session_id=None,
         )
 
-        return BioAiPdfResponse(assessment_id=assessment_id, report_url=report_url)
+        download_url = report_url
+        if report_url == registration.report_url and registration.s3_refreshed:
+            download_url = _app_bio_ai_download_url(report_url, registration.s3_key)
+        return BioAiPdfResponse(assessment_id=assessment_id, report_url=download_url)
 
     @staticmethod
     def _top_healthy_profile_group_names(
