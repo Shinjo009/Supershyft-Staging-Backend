@@ -380,3 +380,44 @@ async def test_paginated_list_diagnostic_packages(async_client, test_db_session)
     assert body["meta"]["limit"] == 10
     assert body["meta"]["total"] >= 12
     assert "filter_options" in body["meta"]
+
+
+@pytest.mark.asyncio
+async def test_list_packages_matches_legacy_healthians_casing(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=907, role="admin")
+    modern = await _add_package_with_group(
+        test_db_session,
+        package_name="Modern Healthians Pkg",
+        diagnostic_provider="healthians",
+        status="active",
+        package_for="public",
+    )
+    legacy = await _add_package_with_group(
+        test_db_session,
+        package_name="Legacy Healthians Pkg",
+        diagnostic_provider="Healthians",
+        status="active",
+        package_for="public",
+    )
+    orange = await _add_package_with_group(
+        test_db_session,
+        package_name="Orange Pkg",
+        diagnostic_provider="orange_health",
+        status="active",
+        package_for="public",
+    )
+
+    response = await async_client.get(
+        "/diagnostic-packages",
+        headers=employee_auth_header(907),
+        params={
+            "diagnostic_provider": "Healthians",
+            "include_inactive": True,
+            "type": "public_package",
+        },
+    )
+    assert response.status_code == 200
+    ids = {row["diagnostic_package_id"] for row in response.json()["data"]}
+    assert modern.diagnostic_package_id in ids
+    assert legacy.diagnostic_package_id in ids
+    assert orange.diagnostic_package_id not in ids

@@ -115,7 +115,9 @@ class DiagnosticsRepository:
             query = query.where(DiagnosticPackage.package_name.ilike(pattern, escape="\\"))
 
         if diagnostic_provider is not None:
-            query = query.where(DiagnosticPackage.diagnostic_provider == diagnostic_provider)
+            # Data holds both "Healthians" (legacy) and "healthians"; match either casing.
+            provider_text = func.lower(func.trim(cast(DiagnosticPackage.diagnostic_provider, String)))
+            query = query.where(provider_text == str(diagnostic_provider).strip().lower())
 
         if status is not None:
             query = query.where(DiagnosticPackage.status == status)
