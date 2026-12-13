@@ -536,9 +536,10 @@ class EngagementsService:
         bookings_by_id = {booking.consultation_id: booking for booking in bookings}
 
         blood_repo = BloodBookingsRepository()
-        blood_by_ep: dict[int, list] = {}
-        for ep_id in ep_ids:
-            blood_by_ep[ep_id] = await blood_repo.list_for_participant(db, engagement_participant_id=ep_id)
+        # One query for the whole page (was one query per participant).
+        blood_by_ep: dict[int, list] = await blood_repo.list_for_participants(
+            db, engagement_participant_ids=list(dict.fromkeys(ep_ids))
+        )
 
         result: list[dict[str, Any]] = []
         for row in rows:
@@ -3607,12 +3608,35 @@ class EngagementsService:
             merge_report_flags_into_participant_row,
         )
 
-        summary_payload = await self._build_engagement_data_completeness_payload(
-            db,
-            engagement_id=engagement_id,
-            include_participants=False,
-        )
-        summary = summary_payload.get("summary") or {}
+        # Each engagement-wide input is computed once and shared (this used to run the questionnaire
+        # status three times and the report flags twice per roster page).
+        if participants and include_questionnaire_maps:
+            q_status_shared = await self._build_engagement_questionnaire_status(
+                db, engagement_id=engagement_id
+            )
+            completeness_shared = await self._build_engagement_data_completeness_payload(
+                db,
+                engagement_id=engagement_id,
+                include_participants=True,
+                q_status=q_status_shared,
+            )
+            flags_shared = None
+            summary = completeness_shared.get("summary") or {}
+        else:
+            q_status_shared = None
+            completeness_shared = None
+            flags_shared = (
+                await engagement_report_flags_by_user(db, engagement_id=engagement_id)
+                if participants
+                else None
+            )
+            summary_payload = await self._build_engagement_data_completeness_payload(
+                db,
+                engagement_id=engagement_id,
+                include_participants=False,
+                ihr_flags=flags_shared,
+            )
+            summary = summary_payload.get("summary") or {}
 
         if not participants:
             columns = (
@@ -3628,23 +3652,15 @@ class EngagementsService:
         by_user_q: dict[int, dict[str, Any]] = {}
 
         if include_questionnaire_maps:
-            completeness = await self._build_engagement_data_completeness_payload(
-                db,
-                engagement_id=engagement_id,
-                include_participants=True,
-            )
-            summary = completeness.get("summary") or summary
-            q_status = await self._build_engagement_questionnaire_status(
-                db, engagement_id=engagement_id
-            )
+            completeness = completeness_shared or {}
+            q_status = q_status_shared or {}
             questionnaire_columns = q_status.get("questionnaire_columns")
             by_user_complete = {
                 int(row["user_id"]): row for row in completeness.get("participants") or []
             }
             by_user_q = {int(row["user_id"]): row for row in q_status.get("participants") or []}
         else:
-            flags_by_user = await engagement_report_flags_by_user(db, engagement_id=engagement_id)
-            by_user_complete = flags_by_user
+            by_user_complete = flags_shared or {}
 
         default_flags = default_participant_report_flags()
         enriched: list[dict[str, Any]] = []
@@ -5589,7 +5605,10 @@ class EngagementsService:
         *,
         engagement_id: int,
         include_participants: bool,
+        q_status: dict | None = None,
+        ihr_flags: dict | None = None,
     ) -> dict:
+        """``q_status`` / ``ihr_flags`` may be passed in when the caller already computed them."""
         from modules.engagements.blood_bookings_repository import current_blood_booking_subquery
         from modules.engagements.models import EngagementParticipant
         from modules.users.models import User
@@ -5618,7 +5637,8 @@ class EngagementsService:
         enrolled_result = await db.execute(enrolled_query)
         enrolled_rows = enrolled_result.all()
 
-        q_status = await self._build_engagement_questionnaire_status(db, engagement_id=engagement_id)
+        if q_status is None:
+            q_status = await self._build_engagement_questionnaire_status(db, engagement_id=engagement_id)
         q_state_by_user: dict[int, str] = {
             int(participant["user_id"]): participant["questionnaire_state"]
             for participant in q_status["participants"]
@@ -5629,7 +5649,8 @@ class EngagementsService:
             engagement_report_flags_by_user,
         )
 
-        ihr_flags = await engagement_report_flags_by_user(db, engagement_id=engagement_id)
+        if ihr_flags is None:
+            ihr_flags = await engagement_report_flags_by_user(db, engagement_id=engagement_id)
         default_flags = default_participant_report_flags()
 
         participants: list[dict] = []

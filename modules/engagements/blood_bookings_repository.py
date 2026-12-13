@@ -119,6 +119,25 @@ class BloodBookingsRepository:
         )
         return list(result.scalars().all())
 
+    async def list_for_participants(
+        self,
+        db: AsyncSession,
+        *,
+        engagement_participant_ids: list[int],
+    ) -> dict[int, list[ParticipantBloodBooking]]:
+        """Bookings for many enrolments in one query, newest first per enrolment."""
+        out: dict[int, list[ParticipantBloodBooking]] = {int(i): [] for i in engagement_participant_ids}
+        if not engagement_participant_ids:
+            return out
+        result = await db.execute(
+            select(ParticipantBloodBooking)
+            .where(ParticipantBloodBooking.engagement_participant_id.in_(list(out.keys())))
+            .order_by(ParticipantBloodBooking.id.desc())
+        )
+        for row in result.scalars().all():
+            out.setdefault(int(row.engagement_participant_id), []).append(row)
+        return out
+
     async def get_current_collection(
         self,
         db: AsyncSession,

@@ -254,7 +254,10 @@ async def create_engagement(
         endpoint=str(request.url.path),
     )
     await db.commit()
-    return success_response({"engagement_id": engagement.engagement_id})
+    return success_response({
+        "engagement_id": engagement.engagement_id,
+        "engagement_code": engagement.engagement_code,
+    })
 
 
 @router.get("/filter-options")
