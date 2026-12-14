@@ -845,6 +845,19 @@ class UsersRepository:
         await db.flush()
         return user
 
+    async def update_privacy_terms_consent(
+        self,
+        db: AsyncSession,
+        *,
+        user: User,
+        value: bool,
+    ) -> User:
+        user.privacypolicy_termsandconditions_consent = value
+        user.updated_at = datetime.now(timezone.utc)
+        db.add(user)
+        await db.flush()
+        return user
+
     async def create_user(self, db: AsyncSession, user: User) -> User:
         _stamp_new_user_timestamps(user)
         db.add(user)

@@ -53,6 +53,7 @@ from modules.users.schemas import (
     OnboardSendOtpRequest,
     OnboardVerifyOtpRequest,
     ParticipantJourneyCopyQuestionnairesRequest,
+    PrivacyTermsConsentRequest,
     UpcomingSlotResponse,
     PublicUserOnboardRequest,
     SubProfileCreate,
@@ -394,6 +395,9 @@ async def get_me(
         "country": current_user.country,
         "referred_by": current_user.referred_by,
         "is_participant": current_user.is_participant,
+        "is_privacypolicy_termsandconditions_consent_captured": (
+            current_user.privacypolicy_termsandconditions_consent
+        ),
         "status": current_user.status,
         "created_at": current_user.created_at,
         "updated_at": current_user.updated_at,
@@ -825,6 +829,32 @@ async def get_my_status(
             "user_id": current_user.user_id,
             "status": status,
             "is_active": status == "active",
+        }
+    )
+
+
+@router.post("/me/consent")
+async def capture_privacy_terms_consent(
+    payload: PrivacyTermsConsentRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_user),
+    users_service: UsersService = Depends(get_users_service),
+):
+    updated = await users_service.update_privacy_terms_consent(
+        db,
+        user_id=current_user.user_id,
+        consent=payload.privacypolicy_termsandconditions_consent,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("User-Agent", "unknown"),
+        endpoint=str(request.url.path),
+    )
+    await db.commit()
+    return success_response(
+        {
+            "is_privacypolicy_termsandconditions_consent_captured": (
+                updated.privacypolicy_termsandconditions_consent
+            ),
         }
     )
 

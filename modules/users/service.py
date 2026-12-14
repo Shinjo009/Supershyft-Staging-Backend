@@ -1041,6 +1041,40 @@ class UsersService:
 
         return updated
 
+    async def update_privacy_terms_consent(
+        self,
+        db: AsyncSession,
+        *,
+        user_id: int,
+        consent: bool,
+        ip_address: str,
+        user_agent: str,
+        endpoint: str,
+    ) -> User:
+        user = await self._repository.get_user_by_id(db, user_id)
+        if user is None:
+            raise AppError(status_code=404, error_code="USER_NOT_FOUND", message="User does not exist")
+
+        updated = await self._repository.update_privacy_terms_consent(
+            db,
+            user=user,
+            value=consent,
+        )
+
+        if self._audit_service is None:
+            raise RuntimeError("Audit service is required")
+
+        await self._audit_service.log_event(
+            db,
+            action="USER_PRIVACY_TERMS_CONSENT",
+            endpoint=endpoint,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            user_id=user.user_id,
+            session_id=None,
+        )
+
+        return updated
     def _to_address_response(self, row: UserAddress) -> UserAddressResponse:
         return UserAddressResponse(
             user_address_id=row.user_address_id,

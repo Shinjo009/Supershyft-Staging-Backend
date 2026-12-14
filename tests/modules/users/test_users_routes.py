@@ -41,6 +41,43 @@ async def test_get_me_returns_profile(async_client, test_db_session):
     assert data["user_id"] == 1010
     assert data["phone"] == "5555555555"
     assert data["first_name"] == "A"
+    assert data["is_privacypolicy_termsandconditions_consent_captured"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_me_returns_consent_captured_false(async_client, test_db_session):
+    user = User(
+        user_id=1011,
+        age=30,
+        phone="5555555556",
+        status="active",
+        first_name="A",
+        privacypolicy_termsandconditions_consent=False,
+    )
+    test_db_session.add(user)
+    await test_db_session.commit()
+
+    response = await async_client.get("/users/me", headers=_auth_header(1011))
+    assert response.status_code == 200
+    assert response.json()["data"]["is_privacypolicy_termsandconditions_consent_captured"] is False
+
+
+@pytest.mark.asyncio
+async def test_get_me_returns_consent_captured_true(async_client, test_db_session):
+    user = User(
+        user_id=1012,
+        age=30,
+        phone="5555555557",
+        status="active",
+        first_name="A",
+        privacypolicy_termsandconditions_consent=True,
+    )
+    test_db_session.add(user)
+    await test_db_session.commit()
+
+    response = await async_client.get("/users/me", headers=_auth_header(1012))
+    assert response.status_code == 200
+    assert response.json()["data"]["is_privacypolicy_termsandconditions_consent_captured"] is True
 
 
 @pytest.mark.asyncio

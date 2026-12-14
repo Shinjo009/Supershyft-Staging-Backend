@@ -180,6 +180,18 @@ class UserPreferencesUpdate(BaseModel):
         return value
 
 
+class PrivacyTermsConsentRequest(BaseModel):
+    """Request body for capturing privacy policy + terms consent."""
+
+    privacypolicy_termsandconditions_consent: Literal[True]
+
+
+class PrivacyTermsConsentResponse(BaseModel):
+    """Response shape for privacy/terms consent capture."""
+
+    is_privacypolicy_termsandconditions_consent_captured: bool | None
+
+
 class UpcomingSlotEngagement(BaseModel):
     engagement_type: Literal["b2b", "b2c"]
     engagement_code: str
