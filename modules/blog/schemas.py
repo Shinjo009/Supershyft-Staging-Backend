@@ -23,6 +23,10 @@ class PostWrite(BaseModel):
     thumbnail_url: str | None = None
     background_color: str | None = None
     background_image_url: str | None = None
+    header_section: dict[str, Any] | None = Field(
+        default=None,
+        description="Coloured title area (any background) with an optional image beside the title.",
+    )
     status: str | None = None
     focus_keyword: str | list[str] | None = None
 
@@ -40,6 +44,12 @@ class PostWrite(BaseModel):
                     "thumbnail_url": "string",
                     "background_color": "#f4faf8",
                     "background_image_url": "string",
+                    "header_section": {
+                        "style": {"backgroundColor": "#f8f5ee"},
+                        "image": {"src": "https://cdn.example.com/cover.png", "alt": "Cover"},
+                        "imagePosition": "right",
+                        "imageWidth": 50,
+                    },
                     "status": "string",
                     "focus_keyword": ["AI", "personal growth"],
                 }

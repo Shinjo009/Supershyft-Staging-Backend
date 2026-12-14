@@ -656,3 +656,102 @@ async def test_posts_accept_font_weight_and_reject_unknown(async_client, test_db
         },
     )
     assert rejected.status_code == 400, rejected.text
+
+
+@pytest.mark.asyncio
+async def test_post_with_toc_and_banner_returns_anchors_and_toc(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=8131, role="admin", name="Toc Writer")
+    headers = employee_auth_header(8131)
+    category = await async_client.post("/blog/categories", headers=headers, json={"name": "Guides"})
+    assert category.status_code == 201, category.text
+    category_id = category.json()["data"]["category"]["id"]
+
+    created = await async_client.post(
+        "/blog/posts",
+        headers=headers,
+        json={
+            "title": "Contents and banner",
+            "content": [
+                {
+                    "tag": "banner",
+                    "attributes": {
+                        "placement": "top",
+                        "heading": "Book your Core+ test",
+                        "button": {"text": "Book now", "href": "https://www.supershyft.com/gifting"},
+                    },
+                },
+                {"tag": "toc", "attributes": {"depth": 1}},
+                {"tag": "h1", "text": "Why sleep matters", "marks": []},
+                {"tag": "p", "text": "Body text", "marks": []},
+                {"tag": "h2", "text": "Why sleep matters", "marks": [], "attributes": {"tocLabel": "Again"}},
+            ],
+            "category_id": category_id,
+            "status": "draft",
+        },
+    )
+    assert created.status_code == 201, created.text
+    post_id = created.json()["data"]["id"]
+
+    detail = await async_client.get(f"/blog/posts/{post_id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    post = detail.json()["data"]["post"]
+    assert post["content"][0]["tag"] == "banner"
+    assert post["content"][0]["attributes"]["placement"] == "top"
+    headings = [block for block in post["content"] if block["tag"] in {"h1", "h2"}]
+    assert [block["attributes"]["anchor"] for block in headings] == ["why-sleep-matters", "why-sleep-matters-2"]
+    assert post["toc"] == [
+        {"id": "why-sleep-matters", "label": "Why sleep matters", "level": 1},
+        {"id": "why-sleep-matters-2", "label": "Again", "level": 1},
+    ]
+
+    two_tocs = await async_client.put(
+        f"/blog/posts/{post_id}",
+        headers=headers,
+        json={
+            "title": "Contents and banner",
+            "content": [{"tag": "toc"}, {"tag": "toc"}, {"tag": "p", "text": "x", "marks": []}],
+            "category_id": category_id,
+            "status": "draft",
+        },
+    )
+    assert two_tocs.status_code == 400, two_tocs.text
+
+
+@pytest.mark.asyncio
+async def test_post_header_section_round_trip(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=8106, role="admin", name="Header Writer")
+    headers = employee_auth_header(8106)
+    category = await async_client.post("/blog/categories", headers=headers, json={"name": "Headers"})
+    assert category.status_code == 201, category.text
+    category_id = category.json()["data"]["category"]["id"]
+    header_section = {
+        "style": {"backgroundColor": "#1E3A8A"},
+        "image": {"src": "https://cdn.example.com/hero.png", "alt": "Hero"},
+        "imagePosition": "right",
+        "imageWidth": 50,
+    }
+    base = {
+        "title": "Coloured title",
+        "content": [{"tag": "p", "content": "Hello", "marks": []}],
+        "category_id": category_id,
+        "status": "draft",
+    }
+
+    rejected = await async_client.post(
+        "/blog/posts", headers=headers, json={**base, "header_section": {"style": {"backgroundColor": "nope"}}}
+    )
+    assert rejected.status_code == 400, rejected.text
+
+    created = await async_client.post("/blog/posts", headers=headers, json={**base, "header_section": header_section})
+    assert created.status_code == 201, created.text
+    post_id = created.json()["data"]["id"]
+    post = (await async_client.get(f"/blog/posts/{post_id}", headers=headers)).json()["data"]["post"]
+    assert post["header_section"]["style"]["backgroundColor"].lower() == "#1e3a8a"
+    assert post["header_section"]["image"]["src"] == "https://cdn.example.com/hero.png"
+    assert post["header_section"]["imagePosition"] == "right"
+    assert post["header_section"]["imageWidth"] == 50
+
+    cleared = await async_client.put(f"/blog/posts/{post_id}", headers=headers, json={**base, "header_section": None})
+    assert cleared.status_code == 200, cleared.text
+    post = (await async_client.get(f"/blog/posts/{post_id}", headers=headers)).json()["data"]["post"]
+    assert post["header_section"] is None

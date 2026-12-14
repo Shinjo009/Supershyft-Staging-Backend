@@ -15,8 +15,11 @@ from core.config import settings
 from core.exceptions import AppError
 from modules.blog.author_link import ensure_author_profile, ensure_employee_author
 from modules.blog.content import (
+    assign_heading_anchors,
     blocks_are_empty,
+    build_toc,
     normalize_blocks,
+    normalize_header_section,
     normalize_hex,
     parse_keyword_value,
     present_blocks,
@@ -174,6 +177,7 @@ class BlogService:
             thumbnail_url=(body.thumbnail_url or "").strip() or None,
             background_color=self._background_color(body.background_color),
             background_image_url=self._background_image(body.background_image_url),
+            header_section=normalize_header_section(body.header_section, site_url=settings.MEDIA_BASE_URL),
             category_id=category_id,
             author_id=author_id,
             status=status,
@@ -197,6 +201,7 @@ class BlogService:
         post.thumbnail_url = (body.thumbnail_url or "").strip() or None
         post.background_color = self._background_color(body.background_color)
         post.background_image_url = self._background_image(body.background_image_url)
+        post.header_section = normalize_header_section(body.header_section, site_url=settings.MEDIA_BASE_URL)
         post.category_id = await self._category_id(db, body.category_id)
         if body.author_id is not None:
             post.author_id = await self._resolve_post_author_id(
@@ -463,7 +468,7 @@ class BlogService:
         return category_id
 
     def _story(self, body: PostWrite) -> list:
-        blocks = normalize_blocks(body.content, site_url=settings.MEDIA_BASE_URL)
+        blocks = assign_heading_anchors(normalize_blocks(body.content, site_url=settings.MEDIA_BASE_URL))
         if blocks_are_empty(blocks):
             raise ApiError("Field 'content' is required")
         if story_chars(blocks) > MAX_STORY_CHARS:
@@ -541,15 +546,18 @@ class BlogService:
         tags = self._focus_keyword_tags(
             post.keywords.focus_keyword if post.keywords else None
         )
+        content = assign_heading_anchors(present_blocks(post.content))
         return {
             "id": post.id,
             "title": post.title,
             "slug": post.slug,
-            "content": present_blocks(post.content),
+            "content": content,
+            "toc": build_toc(content),
             "description": post.description,
             "thumbnail_url": post.thumbnail_url,
             "background_color": post.background_color,
             "background_image_url": post.background_image_url,
+            "header_section": post.header_section or None,
             "category_id": post.category_id,
             "author_id": post.author_id,
             "author_name": self._author_name(author),

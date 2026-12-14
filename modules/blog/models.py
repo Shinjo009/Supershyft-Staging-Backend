@@ -67,6 +67,8 @@ class Post(Base):
     thumbnail_url = Column(Text, nullable=True)
     background_color = Column(String(32), nullable=True)
     background_image_url = Column(Text, nullable=True)
+    # Coloured title area: {"style": {"backgroundColor"}, "image"?, "imagePosition"?, "imageWidth"?}
+    header_section = Column(JSONB, nullable=True)
     category_id = Column(Integer, ForeignKey("categories.id", ondelete="SET NULL"), nullable=True)
     author_id = Column(Integer, ForeignKey("authors.id", ondelete="RESTRICT"), nullable=False)
     status = Column(blog_post_status_enum, nullable=False, server_default="draft")
