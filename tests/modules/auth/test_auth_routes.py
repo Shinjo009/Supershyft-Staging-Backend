@@ -669,6 +669,11 @@ async def test_resend_otp_replaces_existing_session(async_client, test_db_sessio
 
 @pytest.mark.asyncio
 async def test_send_otp_returns_before_slow_delivery(async_client, test_db_session, monkeypatch):
+    """HTTP response must finish before deferred OTP delivery runs.
+
+    ASGITransport drains FastAPI BackgroundTasks before returning to the client, so
+    this test captures add_task instead of letting the transport await a slow deliver.
+    """
     test_db_session.add(
         User(user_id=9405, age=30, phone="9401000005", status="active", email="user9405@example.com")
     )
@@ -677,16 +682,26 @@ async def test_send_otp_returns_before_slow_delivery(async_client, test_db_sessi
     capture = async_client._transport.app.state.capturing_notifications_service
     capture.last_dispatch = None
 
-    real_deliver = None
+    from fastapi import BackgroundTasks
 
-    async def slow_deliver(db, **kwargs):
-        await asyncio.sleep(0.35)
-        if real_deliver is not None:
-            await real_deliver(db, **kwargs)
-
+    from core.config import settings
     from modules.auth.service import AuthService
 
+    monkeypatch.setattr(settings, "NOTIFICATION_DEFER_HTTP_DELIVERY", True)
+
+    queued: list[tuple] = []
+
+    def capture_add_task(self, func, *args, **kwargs):
+        queued.append((func, args, kwargs))
+
+    monkeypatch.setattr(BackgroundTasks, "add_task", capture_add_task)
+
     real_deliver = AuthService.deliver_otp_via_notifications
+
+    async def slow_deliver(self, db, **kwargs):
+        await asyncio.sleep(0.35)
+        await real_deliver(self, db, **kwargs)
+
     monkeypatch.setattr(AuthService, "deliver_otp_via_notifications", slow_deliver)
 
     started = time.perf_counter()
@@ -695,5 +710,11 @@ async def test_send_otp_returns_before_slow_delivery(async_client, test_db_sessi
 
     assert response.status_code == 200
     assert elapsed < 0.25
+    assert capture.last_dispatch is None
+    assert len(queued) == 1
+
+    func, args, kwargs = queued[0]
+    await func(*args, **kwargs)
+
     assert capture.last_dispatch is not None
     assert capture.last_dispatch["service_key"] == "whatapi-otp"

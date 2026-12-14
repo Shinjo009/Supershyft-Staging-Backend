@@ -254,6 +254,10 @@ def _make_city_state_country_validator(max_len: int = CITY_STATE_COUNTRY_MAX):
     return _validate
 
 
+# Dev/test suffix accepted on send/resend OTP phones; stripped before length/charset checks.
+_OTP_SKIP_SEND_SUFFIX = "dontsendotp"
+
+
 def _validate_phone(value: Any) -> str:
     if value is None:
         raise ValidationError("Phone is required")
@@ -272,10 +276,33 @@ def _validate_phone(value: Any) -> str:
     return cleaned
 
 
+def _validate_otp_request_phone(value: Any) -> str:
+    """Validate phone for OTP send/resend, allowing a trailing dontsendotp skip-send marker."""
+    if value is None:
+        raise ValidationError("Phone is required")
+    if not isinstance(value, str):
+        raise ValidationError("Phone must be a string")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValidationError("Phone cannot be empty")
+    lowered = cleaned.lower()
+    if lowered.endswith(_OTP_SKIP_SEND_SUFFIX):
+        core = cleaned[: -len(_OTP_SKIP_SEND_SUFFIX)].strip()
+        _validate_phone(core)
+        return cleaned
+    return _validate_phone(cleaned)
+
+
 def _validate_optional_phone(value: Any) -> str | None:
     if value is None:
         return None
     return _validate_phone(value)
+
+
+def _validate_optional_otp_request_phone(value: Any) -> str | None:
+    if value is None:
+        return None
+    return _validate_otp_request_phone(value)
 
 
 def _validate_pin_code(value: Any) -> str:
@@ -513,6 +540,10 @@ OptionalLandmarkText = Annotated[
 
 PhoneStr = Annotated[str, BeforeValidator(_validate_phone)]
 OptionalPhoneStr = Annotated[str | None, BeforeValidator(_validate_optional_phone)]
+OtpRequestPhoneStr = Annotated[str, BeforeValidator(_validate_otp_request_phone)]
+OptionalOtpRequestPhoneStr = Annotated[
+    str | None, BeforeValidator(_validate_optional_otp_request_phone)
+]
 
 PinCode = Annotated[str, BeforeValidator(_validate_pin_code)]
 OptionalPinCode = Annotated[str | None, BeforeValidator(_validate_optional_pin_code)]

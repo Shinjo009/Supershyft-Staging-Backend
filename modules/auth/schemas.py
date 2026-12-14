@@ -6,14 +6,14 @@ from typing import Literal, Sequence
 
 from pydantic import BaseModel, EmailStr, Field, model_validator
 
-from common.validation import OtpCode, OptionalPhoneStr, PhoneStr
+from common.validation import OtpCode, OptionalOtpRequestPhoneStr, OptionalPhoneStr
 
 
 OtpChannel = Literal["phone", "email"]
 
 
 class SendOtpRequest(BaseModel):
-    phone: OptionalPhoneStr = None
+    phone: OptionalOtpRequestPhoneStr = None
     email: EmailStr | None = Field(default=None, max_length=254)
 
     @model_validator(mode="after")
@@ -36,7 +36,7 @@ ResendOtpVia = Literal["email", "whatsapp"]
 
 
 class ResendOtpRequest(BaseModel):
-    phone: OptionalPhoneStr = None
+    phone: OptionalOtpRequestPhoneStr = None
     email: EmailStr | None = Field(default=None, max_length=254)
     via: ResendOtpVia | None = None
 

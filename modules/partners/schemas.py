@@ -7,7 +7,16 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, EmailStr, Field, model_validator
 
-from common.validation import OptionalPhoneStr, OtpCode, PhoneStr, PositiveIntId, SafeDisplayName, SlugKey, StatusStr
+from common.validation import (
+    OptionalOtpRequestPhoneStr,
+    OptionalPhoneStr,
+    OtpCode,
+    PhoneStr,
+    PositiveIntId,
+    SafeDisplayName,
+    SlugKey,
+    StatusStr,
+)
 from modules.partners.models import PartnerRole
 
 
@@ -91,7 +100,7 @@ class PartnerDetailsResponse(PartnerListItem):
 
 
 class PartnerSendOtpRequest(BaseModel):
-    phone: OptionalPhoneStr = None
+    phone: OptionalOtpRequestPhoneStr = None
     email: EmailStr | None = Field(default=None, max_length=254)
     role: PartnerRole | None = None
 
