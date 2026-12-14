@@ -14,7 +14,7 @@ async def test_verify_otp_fails_with_wrong_code(auth_service, test_db_session):
     test_db_session.add(User(user_id=1010, age=30, phone="5555555555", status="active"))
     await test_db_session.commit()
 
-    session_id, delivery, _consent = await auth_service.send_otp(
+    session_id, delivery = await auth_service.send_otp(
         test_db_session,
         phone="5555555555",
         ip_address="1.1.1.1",
@@ -30,7 +30,6 @@ async def test_verify_otp_fails_with_wrong_code(auth_service, test_db_session):
             ip_address="1.1.1.1",
             user_agent="pytest",
             endpoint="/auth/verify-otp",
-            privacypolicy_termsandconditions_consent=True,
         )
 
     assert session_id > 0
@@ -59,7 +58,6 @@ async def test_verify_otp_allows_bypass_code_when_enabled(auth_service, test_db_
             ip_address="1.1.1.1",
             user_agent="pytest",
             endpoint="/auth/verify-otp",
-            privacypolicy_termsandconditions_consent=True,
         )
     finally:
         settings.ALLOW_BYPASS_OTP = previous
@@ -93,7 +91,6 @@ async def test_verify_otp_rejects_bypass_code_when_disabled(auth_service, test_d
                 ip_address="1.1.1.1",
                 user_agent="pytest",
                 endpoint="/auth/verify-otp",
-                privacypolicy_termsandconditions_consent=True,
             )
     finally:
         settings.ALLOW_BYPASS_OTP = previous
@@ -126,7 +123,6 @@ async def test_verify_otp_per_phone_bypass_when_global_disabled(auth_service, te
             ip_address="1.1.1.1",
             user_agent="pytest",
             endpoint="/auth/verify-otp",
-            privacypolicy_termsandconditions_consent=True,
         )
     finally:
         settings.ALLOW_BYPASS_OTP = previous_allow
@@ -167,7 +163,6 @@ async def test_verify_otp_per_phone_bypass_wrong_otp_fails(auth_service, test_db
                 ip_address="1.1.1.1",
                 user_agent="pytest",
                 endpoint="/auth/verify-otp",
-                privacypolicy_termsandconditions_consent=True,
             )
     finally:
         settings.ALLOW_BYPASS_OTP = previous_allow
@@ -189,7 +184,7 @@ async def test_send_otp_via_email_resolves_user(auth_service, capturing_notifica
     )
     await test_db_session.commit()
 
-    session_id, delivery, _consent = await auth_service.send_otp(
+    session_id, delivery = await auth_service.send_otp(
         test_db_session,
         email="user1030@example.com",
         ip_address="1.1.1.1",
@@ -222,7 +217,7 @@ async def test_resend_otp_builds_dual_channel_deliveries(auth_service, test_db_s
     )
     await test_db_session.commit()
 
-    session_id, deliveries, _consent = await auth_service.resend_otp(
+    session_id, deliveries = await auth_service.resend_otp(
         test_db_session,
         phone="5555555580",
         ip_address="1.1.1.1",
@@ -250,7 +245,7 @@ async def test_resend_otp_via_email_from_phone(auth_service, test_db_session):
     )
     await test_db_session.commit()
 
-    _, deliveries, _consent = await auth_service.resend_otp(
+    _, deliveries = await auth_service.resend_otp(
         test_db_session,
         phone="5555555581",
         via="email",
@@ -291,7 +286,6 @@ async def test_verify_otp_per_phone_bypass_wrong_phone_fails(auth_service, test_
                 ip_address="1.1.1.1",
                 user_agent="pytest",
                 endpoint="/auth/verify-otp",
-                privacypolicy_termsandconditions_consent=True,
             )
     finally:
         settings.ALLOW_BYPASS_OTP = previous_allow

@@ -82,7 +82,6 @@ async def test_engagement_onboard_enrolls_fitprint_before_primary(async_client, 
     await test_db_session.commit()
 
     payload = {
-        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Fit",
         "last_name": "Order",
@@ -154,7 +153,6 @@ async def test_engagement_onboard_null_metsights_engagement_enrolls_fitprint_bef
     await test_db_session.commit()
 
     payload = {
-        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Null",
         "last_name": "EngOrder",
@@ -250,7 +248,6 @@ async def test_public_onboard_enrolls_fitprint_before_primary(async_client, test
     await test_db_session.commit()
 
     payload = {
-        "privacypolicy_termsandconditions_consent": True,
         "age": 30,
         "first_name": "Public",
         "last_name": "FitOrder",

@@ -185,7 +185,7 @@ async def test_failed_user_otp_attempts_are_persisted(async_client, test_db_sess
     for _ in range(2):
         bad = await async_client.post(
             "/auth/verify-otp",
-            json={"phone": "7305100000", "otp": wrong, "privacypolicy_termsandconditions_consent": True},
+            json={"phone": "7305100000", "otp": wrong},
         )
         assert bad.status_code == 401
 
