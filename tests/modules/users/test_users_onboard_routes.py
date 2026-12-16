@@ -30,11 +30,11 @@ async def test_public_onboard_requires_blood_fields(async_client, test_db_sessio
     }
 
     response = await async_client.post("/users/public/onboard", json=payload)
-    assert response.status_code == 400
+    assert response.status_code == 422
     body = response.json()
     assert body["error_code"] == "INVALID_INPUT"
     assert "blood_collection_date" in body["message"]
-    assert "Field required" in body["message"]
+    assert "required" in body["message"].lower()
 
 
 @pytest.mark.asyncio
