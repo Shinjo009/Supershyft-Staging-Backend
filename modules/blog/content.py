@@ -64,6 +64,13 @@ SECTION_DEFAULT_BG = "#eff6ff"
 SECTION_IMAGE_POSITIONS = {"left", "right"}
 SECTION_IMAGE_WIDTHS = (30, 40, 50)
 SECTION_IMAGE_DEFAULT_WIDTH = 40
+# Standalone body images: display width/height (%) and horizontal align.
+IMG_WIDTHS = (25, 50, 75, 100)
+IMG_HEIGHTS = (25, 50, 75, 100)
+IMG_DEFAULT_WIDTH = 100
+IMG_DEFAULT_HEIGHT = 100
+IMG_ALIGNS = {"left", "center", "right"}
+IMG_DEFAULT_ALIGN = "left"
 MAX_BLOCKS = 200
 # Highlight colours offered by the editor (Tiptap template names -> light background).
 HIGHLIGHTS = {
@@ -699,6 +706,42 @@ def _section_attributes(block: dict, *, strict: bool, check_media: bool) -> dict
     return attrs
 
 
+def _img_layout(raw: dict, *, strict: bool = False) -> dict:
+    """Validated width/height (%) and align for a standalone img block."""
+    try:
+        width = int(IMG_DEFAULT_WIDTH if raw.get("width") in (None, "") else raw.get("width"))
+    except (TypeError, ValueError):
+        width = 0
+    if width not in IMG_WIDTHS:
+        if strict:
+            raise ApiError("Image width must be 25, 50, 75 or 100 percent")
+        width = IMG_DEFAULT_WIDTH
+    try:
+        height = int(IMG_DEFAULT_HEIGHT if raw.get("height") in (None, "") else raw.get("height"))
+    except (TypeError, ValueError):
+        height = 0
+    if height not in IMG_HEIGHTS:
+        if strict:
+            raise ApiError("Image height must be 25, 50, 75 or 100 percent")
+        height = IMG_DEFAULT_HEIGHT
+    align = str(raw.get("align") or IMG_DEFAULT_ALIGN).strip().lower()
+    if align not in IMG_ALIGNS:
+        if strict:
+            raise ApiError("Image align must be left, center or right")
+        align = IMG_DEFAULT_ALIGN
+    return {"width": width, "height": height, "align": align}
+
+
+def _img_attributes(item: dict, *, strict: bool = False, check_media: bool = False) -> dict:
+    raw = _block_attrs(item)
+    src = _attr(item, "src")
+    if check_media:
+        src = _optional_media(src, "image")
+    attrs = {"src": src, "alt": _alt(raw.get("alt"))}
+    attrs.update(_img_layout(raw, strict=strict))
+    return attrs
+
+
 def normalize_header_section(value, site_url: str | None = None) -> dict | None:
     """Title area settings: background (any colour or gradient), an optional side image
     and an optional CTA button (same shape and rules as a CTA content block).
@@ -821,10 +864,7 @@ def _shape_block(item: dict, strict: bool = False):
     if tag == "img":
         return {
             "tag": "img",
-            "attributes": {
-                "src": _attr(item, "src"),
-                "alt": _alt(_block_attrs(item).get("alt")),
-            },
+            "attributes": _img_attributes(item, strict=strict, check_media=False),
         }
     if tag == "pre":
         text = _cell_text(item)
@@ -1181,10 +1221,7 @@ def _validate(block: dict) -> dict:
     if tag == "img":
         return {
             "tag": "img",
-            "attributes": {
-                "src": _optional_media(_attr(block, "src"), "image"),
-                "alt": _alt(_block_attrs(block).get("alt")),
-            },
+            "attributes": _img_attributes(block, strict=True, check_media=True),
         }
     if tag == "pre":
         language = str(_block_attrs(block).get("language") or "text").strip().lower()
@@ -1527,7 +1564,13 @@ def present_blocks(blocks) -> list:
             if banner is not None:
                 shown.append(banner)
             continue
-        # hr / img / video / audio / instagram
+        if tag == "img":
+            copy = _strip_legacy(block)
+            copy["tag"] = "img"
+            copy["attributes"] = _img_attributes(block, strict=False, check_media=False)
+            shown.append(copy)
+            continue
+        # hr / video / audio / instagram
         copy = _strip_legacy(block)
         copy["tag"] = tag
         shown.append(copy)
@@ -1611,7 +1654,20 @@ def _render_block(block: dict) -> str:
     if tag == "img" and _attr(block, "src"):
         url = escape(_attr(block, "src"), quote=True)
         alt = escape(_alt(_block_attrs(block).get("alt")), quote=True)
-        return f'<img src="{url}" alt="{alt}"/>'
+        layout = _img_layout(_block_attrs(block), strict=False)
+        width = layout["width"]
+        height = layout["height"]
+        align = layout["align"]
+        margin = ""
+        if align == "center":
+            margin = "margin-left:auto;margin-right:auto;"
+        elif align == "right":
+            margin = "margin-left:auto;"
+        height_css = "height:auto;" if height == 100 else f"aspect-ratio:100/{height};object-fit:cover;height:auto;"
+        return (
+            f'<img src="{url}" alt="{alt}" data-width="{width}" data-height="{height}" data-align="{align}"'
+            f' style="width:{width}%;max-width:100%;{height_css}{margin}display:block;"/>'
+        )
     if tag == "pre":
         language = escape(str(_block_attrs(block).get("language") or "text"), quote=True)
         code = escape(_cell_text(block))
