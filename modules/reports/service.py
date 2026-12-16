@@ -40,6 +40,7 @@ from modules.reports.blood_booking_reports import (
     merged_blood_parameters_blob,
 )
 from modules.reports.blood_parameters_normalizer import build_grouped_from_healthians
+from modules.reports.blood_parameter_defaults import drop_internal_averages
 from modules.reports.blood_parameters_read_service import (
     BloodParametersReadService,
     build_parameter_value_map,
@@ -2762,6 +2763,7 @@ class ReportsService:
                         db,
                         assessment_instance_id=int(assessment.assessment_instance_id),
                         parameter_key=parameter_key,
+                        lab_keys=build_parameter_value_map(blood_parameters).keys(),
                     )
                 )
 
@@ -2930,6 +2932,7 @@ class ReportsService:
                 db,
                 assessment_instance_id=int(assessment.assessment_instance_id),
             )
+            flat = drop_internal_averages(flat, lab_keys=values.keys())
             values = self._merge_questionnaire_into_value_map(values, flat)
             if not values:
                 continue
@@ -2959,6 +2962,7 @@ class ReportsService:
                 db,
                 assessment_instance_id=aid,
             )
+            flat = drop_internal_averages(flat, lab_keys=())
             values = self._merge_questionnaire_into_value_map({}, flat)
             if not values:
                 continue
