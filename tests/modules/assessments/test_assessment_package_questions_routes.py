@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from core.config import settings
 from core.security import create_jwt_token
@@ -16,7 +16,8 @@ from modules.assessments.models import (
     AssessmentPackageCategory,
 )
 from modules.employee.models import Employee
-from modules.engagements.models import Engagement
+from modules.engagements.blood_booking_enums import BloodBookingRelation, BloodBookingStatus
+from modules.engagements.models import Engagement, EngagementParticipant, ParticipantBloodBooking
 from modules.diagnostics.models import DiagnosticPackage
 from modules.questionnaire.models import QuestionnaireCategory
 from modules.users.models import User
@@ -25,6 +26,121 @@ from modules.users.models import User
 def _auth_header(employee_id: int) -> dict[str, str]:
     from tests.helpers.auth import employee_auth_header
     return employee_auth_header(employee_id)
+
+
+def _user_auth_header(user_id: int) -> dict[str, str]:
+    from tests.helpers.auth import user_auth_header
+    return user_auth_header(user_id)
+
+
+async def _engagement_type_id(test_db_session, code: str) -> int:
+    await test_db_session.execute(
+        text(
+            "INSERT INTO engagement_types (code, display_name, is_active) "
+            "VALUES (:code, :dn, true) "
+            "ON CONFLICT (code) DO UPDATE SET is_active = true"
+        ),
+        {"code": code, "dn": code},
+    )
+    await test_db_session.commit()
+    row = (
+        await test_db_session.execute(
+            text("SELECT id FROM engagement_types WHERE code = :code"),
+            {"code": code},
+        )
+    ).one()
+    return int(row[0])
+
+
+async def _seed_assessment_status_blood_meta_fixture(
+    test_db_session,
+    *,
+    user_id: int,
+    engagement_type_code: str,
+    assessment_instance_id: int,
+    engagement_id: int,
+    participant_id: int,
+    collected_at: datetime | None = None,
+    package_id: int = 6150,
+    category_id: int = 7150,
+) -> None:
+    engagement_type_id = await _engagement_type_id(test_db_session, engagement_type_code)
+
+    test_db_session.add(User(user_id=user_id, age=30, phone=f"{user_id}000000", status="active"))
+    test_db_session.add(
+        AssessmentPackage(
+            package_id=package_id,
+            package_code=f"PK{package_id}",
+            display_name="Meta Package",
+            status="active",
+        )
+    )
+    test_db_session.add(
+        QuestionnaireCategory(
+            category_id=category_id,
+            category_key="meta_cat",
+            display_name="Meta Cat",
+            status="active",
+        )
+    )
+    await test_db_session.commit()
+
+    test_db_session.add(AssessmentPackageCategory(package_id=package_id, category_id=category_id))
+    await _ensure_diagnostic_package_one(test_db_session)
+    test_db_session.add(
+        Engagement(
+            engagement_id=engagement_id,
+            engagement_name="Meta Engagement",
+            engagement_code=f"ENG{engagement_id}",
+            engagement_type=engagement_type_id,
+            assessment_package_id=package_id,
+            diagnostic_package_id=1,
+            city="BLR",
+            slot_duration=30,
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 6, 30),
+            status="running",
+        )
+    )
+    await test_db_session.commit()
+    test_db_session.add(
+        AssessmentInstance(
+            assessment_instance_id=assessment_instance_id,
+            user_id=user_id,
+            package_id=package_id,
+            engagement_id=engagement_id,
+            status="active",
+        )
+    )
+    await test_db_session.commit()
+
+    if engagement_type_code in {
+        "bio_ai",
+        "bio_ai_with_consultation",
+        "blood_test",
+        "blood_test_with_consultation",
+    }:
+        test_db_session.add(
+            EngagementParticipant(
+                engagement_participant_id=participant_id,
+                engagement_id=engagement_id,
+                user_id=user_id,
+                booked_by_user_id=user_id,
+            )
+        )
+        await test_db_session.flush()
+        row_kwargs: dict = {
+            "engagement_participant_id": participant_id,
+            "collection_date": date(2026, 6, 15),
+            "collection_time": time(10, 0),
+            "booking_id": f"meta-booking-{participant_id}",
+            "relation": BloodBookingRelation.primary.value,
+            "status": BloodBookingStatus.active.value,
+        }
+        if collected_at is not None:
+            row_kwargs["collected_at"] = collected_at
+        test_db_session.add(ParticipantBloodBooking(**row_kwargs))
+        await test_db_session.commit()
 
 
 async def _seed_employee(test_db_session, *, user_id: int, employee_id: int = 1):
@@ -281,3 +397,66 @@ async def test_reorder_package_categories_rejects_invalid_ids(async_client, test
     )
     assert missing_resp.status_code == 400
     assert missing_resp.json()["error_code"] == "INVALID_INPUT"
+
+
+@pytest.mark.asyncio
+async def test_assessment_status_meta_is_sample_collected_false(async_client, test_db_session):
+    await _seed_assessment_status_blood_meta_fixture(
+        test_db_session,
+        user_id=81201,
+        engagement_type_code="bio_ai",
+        assessment_instance_id=63001,
+        engagement_id=64001,
+        participant_id=65001,
+        collected_at=None,
+    )
+
+    response = await async_client.get("/assessments/63001/status", headers=_user_auth_header(81201))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["data"], list)
+    assert body["meta"]["is_sample_collected"] is False
+
+
+@pytest.mark.asyncio
+async def test_assessment_status_meta_is_sample_collected_true(async_client, test_db_session):
+    await _seed_assessment_status_blood_meta_fixture(
+        test_db_session,
+        user_id=81202,
+        engagement_type_code="blood_test",
+        assessment_instance_id=63002,
+        engagement_id=64002,
+        participant_id=65002,
+        collected_at=datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc),
+        package_id=6151,
+        category_id=7151,
+    )
+
+    response = await async_client.get("/assessments/63002/status", headers=_user_auth_header(81202))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["data"], list)
+    assert body["meta"]["is_sample_collected"] is True
+
+
+@pytest.mark.asyncio
+async def test_assessment_status_meta_is_sample_collected_null_without_blood(async_client, test_db_session):
+    await _seed_assessment_status_blood_meta_fixture(
+        test_db_session,
+        user_id=81203,
+        engagement_type_code="consultation",
+        assessment_instance_id=63003,
+        engagement_id=64003,
+        participant_id=65003,
+        package_id=6152,
+        category_id=7152,
+    )
+
+    response = await async_client.get("/assessments/63003/status", headers=_user_auth_header(81203))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert isinstance(body["data"], list)
+    assert body["meta"]["is_sample_collected"] is None

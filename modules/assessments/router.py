@@ -290,7 +290,12 @@ async def get_assessment_categories_status(
         assessment_instance_id=assessment_instance_id,
         category_of=category_of,
     )
-    return success_response(data)
+    is_sample_collected = await categories_service.resolve_is_sample_collected_for_instance(
+        db,
+        user_id=user.user_id,
+        assessment_instance_id=assessment_instance_id,
+    )
+    return success_response(data, meta={"is_sample_collected": is_sample_collected})
 
 
 @router.patch("/{assessment_instance_id}/status")

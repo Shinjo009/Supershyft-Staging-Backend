@@ -11,6 +11,15 @@ from modules.audit.service import AuditService
 from modules.employee.service import EmployeeContext
 from modules.questionnaire.repository import QuestionnaireRepository
 
+_BLOOD_ENGAGEMENT_TYPE_CODES = frozenset(
+    {
+        "bio_ai",
+        "bio_ai_with_consultation",
+        "blood_test",
+        "blood_test_with_consultation",
+    }
+)
+
 
 def _normalize_int(value: int) -> int:
     if not isinstance(value, int) or value <= 0:
@@ -167,6 +176,59 @@ class AssessmentPackageCategoriesService:
                 }
             )
         return categories
+
+    async def resolve_is_sample_collected_for_instance(
+        self,
+        db: AsyncSession,
+        *,
+        user_id: int,
+        assessment_instance_id: int,
+    ) -> bool | None:
+        """Null when engagement has no blood test; otherwise mirrors upcoming-slot collected_at semantics."""
+        from sqlalchemy import select
+
+        from modules.engagements.blood_bookings_repository import BloodBookingsRepository
+        from modules.engagements.models import EngagementType
+        from modules.engagements.repository import EngagementsRepository
+
+        assessment_instance_id = _normalize_int(assessment_instance_id)
+
+        row = await self._repository.get_instance_for_user_with_engagement(
+            db,
+            assessment_instance_id=assessment_instance_id,
+            user_id=user_id,
+        )
+        if row is None:
+            raise AppError(status_code=404, error_code="ASSESSMENT_NOT_FOUND", message="Assessment does not exist")
+
+        instance, _package, engagement = row
+        if engagement is None or engagement.engagement_type is None:
+            return None
+
+        type_code = (
+            await db.execute(
+                select(EngagementType.code).where(EngagementType.id == engagement.engagement_type).limit(1)
+            )
+        ).scalar_one_or_none()
+        if (type_code or "").strip() not in _BLOOD_ENGAGEMENT_TYPE_CODES:
+            return None
+
+        participant = await EngagementsRepository().get_participant_for_user_engagement(
+            db,
+            user_id=user_id,
+            engagement_id=int(instance.engagement_id),
+        )
+        if participant is None:
+            return False
+
+        booking = await BloodBookingsRepository().get_current_collection(
+            db,
+            engagement_participant_id=int(participant.engagement_participant_id),
+        )
+        if booking is None:
+            return False
+
+        return booking.collected_at is not None
 
     async def add_categories_to_package(
         self,
