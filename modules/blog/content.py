@@ -700,7 +700,8 @@ def _section_attributes(block: dict, *, strict: bool, check_media: bool) -> dict
 
 
 def normalize_header_section(value, site_url: str | None = None) -> dict | None:
-    """Title area settings: background (any colour or gradient) and an optional side image.
+    """Title area settings: background (any colour or gradient), an optional side image
+    and an optional CTA button (same shape and rules as a CTA content block).
 
     Uses the section rules, so the image must be an upload or an https link.
     Returns None when the title area is turned off.
@@ -722,6 +723,11 @@ def normalize_header_section(value, site_url: str | None = None) -> dict | None:
     [shaped] = normalize_blocks([block], site_url=site_url)
     attrs = dict(shaped["attributes"])
     attrs.pop("fullWidth", None)
+    cta = value.get("cta")
+    if cta:
+        if not isinstance(cta, dict):
+            raise ApiError("Title section button must be an object")
+        attrs["cta"] = _validate_cta(cta)
     return attrs
 
 

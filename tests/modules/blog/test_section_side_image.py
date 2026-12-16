@@ -105,3 +105,35 @@ def test_header_section_off_and_errors():
         normalize_header_section(
             {"style": {"backgroundColor": "#fff"}, "image": {"src": "https://cdn.example.com/a.png"}, "imagePosition": "up"}
         )
+
+
+def test_header_section_keeps_cta_button():
+    header = normalize_header_section(
+        {
+            "style": {"backgroundColor": "#1E3A8A"},
+            "cta": {
+                "tag": "a",
+                "type": "button",
+                "text": "Book a call",
+                "attributes": {"href": "https://supershyft.com/contact", "target": "_blank", "style": {"backgroundColor": "#cc203b"}},
+                "alignment": "center",
+            },
+        }
+    )
+    cta = header["cta"]
+    assert cta["text"] == "Book a call"
+    assert cta["attributes"]["href"] == "https://supershyft.com/contact"
+    assert cta["attributes"]["style"]["backgroundColor"] == "#CC203B"
+    assert cta["alignment"] == "center"
+
+
+def test_header_section_cta_errors():
+    base = {"style": {"backgroundColor": "#fff"}}
+    with pytest.raises(ApiError, match="link"):
+        normalize_header_section({**base, "cta": {"tag": "a", "type": "button", "text": "Go", "attributes": {}}})
+    with pytest.raises(ApiError, match="text"):
+        normalize_header_section(
+            {**base, "cta": {"tag": "a", "type": "button", "text": "", "attributes": {"href": "https://a.com"}}}
+        )
+    with pytest.raises(ApiError, match="object"):
+        normalize_header_section({**base, "cta": "Go"})
