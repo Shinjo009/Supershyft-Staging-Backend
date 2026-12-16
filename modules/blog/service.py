@@ -7,13 +7,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import UploadFile
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from common.phone import normalize_phone_for_storage
 from core.config import settings
 from core.exceptions import AppError
+from modules.blog.author_link import ensure_author_profile, ensure_employee_author
 from modules.blog.content import (
+    assign_heading_anchors,
     blocks_are_empty,
+    build_toc,
     normalize_blocks,
+    normalize_header_section,
     normalize_hex,
     parse_keyword_value,
     present_blocks,
@@ -24,9 +30,13 @@ from modules.blog.dependencies import BlogActor
 from modules.blog.errors import ApiError
 from modules.blog.models import Author, Category, Post
 from modules.blog.repository import BlogRepository
-from modules.blog.schemas import CategoryWrite, PostWrite
+from modules.blog.schemas import AuthorUpdate, AuthorWrite, CategoryWrite, PostWrite
 from modules.blog.textutil import as_int, fmt_dt, make_slug
 from modules.employee.models import EmployeeRole
+from modules.employee.permissions import PermissionAction, inferior_admin_task_allowed
+from modules.partners.models import Partner, PartnerRole
+from modules.partners.repository import PartnersRepository
+from modules.partners.role_utils import partner_role_value
 
 MAX_TITLE_CHARS = 200
 MAX_DESCRIPTION_CHARS = 500
@@ -87,9 +97,30 @@ def _sniff_media(data: bytes) -> str | None:
     return None
 
 
+_ALLOWED_AUTHOR_STATUS = {"active", "inactive", "archived"}
+
+
+def _normalize_email(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    return normalized or None
+
+
+def _normalize_phone(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return normalize_phone_for_storage(value, strict=False)
+
+
 class BlogService:
-    def __init__(self, repository: BlogRepository | None = None):
+    def __init__(
+        self,
+        repository: BlogRepository | None = None,
+        partners_repository: PartnersRepository | None = None,
+    ):
         self._repository = repository or BlogRepository()
+        self._partners_repository = partners_repository or PartnersRepository()
 
     async def list_posts(
         self,
@@ -137,6 +168,7 @@ class BlogService:
         slug = await self._unique_slug(db, slug_source)
         status = self._status(body.status)
         published_at = datetime.now(timezone.utc) if status == "published" else None
+        author_id = await self._resolve_post_author_id(db, body.author_id, actor, for_create=True)
         post = Post(
             title=title,
             slug=slug,
@@ -145,8 +177,9 @@ class BlogService:
             thumbnail_url=(body.thumbnail_url or "").strip() or None,
             background_color=self._background_color(body.background_color),
             background_image_url=self._background_image(body.background_image_url),
+            header_section=normalize_header_section(body.header_section, site_url=settings.MEDIA_BASE_URL),
             category_id=category_id,
-            author_id=actor.author.id,
+            author_id=author_id,
             status=status,
             published_at=published_at,
         )
@@ -168,7 +201,12 @@ class BlogService:
         post.thumbnail_url = (body.thumbnail_url or "").strip() or None
         post.background_color = self._background_color(body.background_color)
         post.background_image_url = self._background_image(body.background_image_url)
+        post.header_section = normalize_header_section(body.header_section, site_url=settings.MEDIA_BASE_URL)
         post.category_id = await self._category_id(db, body.category_id)
+        if body.author_id is not None:
+            post.author_id = await self._resolve_post_author_id(
+                db, body.author_id, actor, for_create=False
+            )
         post.status = status
         if body.slug and body.slug.strip() and body.slug.strip() != post.slug:
             post.slug = await self._unique_slug(db, body.slug.strip(), exclude_id=post.id)
@@ -224,6 +262,163 @@ class BlogService:
         await db.flush()
         return {"success": True}
 
+    async def list_authors(self, db: AsyncSession, actor: BlogActor) -> dict:
+        self._assert_blog_admin(actor)
+        authors: list[dict] = []
+        seen_author_ids: set[int] = set()
+
+        partners = await self._repository.list_author_partners(db)
+        for partner in partners:
+            author = await ensure_author_profile(db, partner)
+            if author is None or author.id in seen_author_ids:
+                continue
+            seen_author_ids.add(author.id)
+            authors.append(
+                {
+                    "author_id": author.id,
+                    "partner_id": partner.partner_id,
+                    "name": (partner.name or "").strip(),
+                    "phone": partner.phone,
+                    "email": partner.email,
+                    "status": _enum_text(partner.status) or "active",
+                    "source": "partner",
+                    "role_label": "author",
+                }
+            )
+
+        employees = await self._repository.list_blog_employees(db)
+        for employee in employees:
+            author = await ensure_employee_author(db, employee)
+            if author.id in seen_author_ids:
+                continue
+            seen_author_ids.add(author.id)
+            role = employee.role
+            role_value = role.value if isinstance(role, EmployeeRole) else str(role or "")
+            role_label = "admin" if role_value == EmployeeRole.admin.value else "employee"
+            authors.append(
+                {
+                    "author_id": author.id,
+                    "partner_id": employee.employee_id,
+                    "name": (employee.name or "").strip(),
+                    "phone": employee.phone,
+                    "email": employee.email,
+                    "status": _enum_text(employee.status) or "active",
+                    "source": "employee",
+                    "role_label": role_label,
+                }
+            )
+
+        authors.sort(key=lambda item: ((item.get("name") or "").lower(), item["author_id"]))
+        return {"authors": authors}
+
+    async def create_author(self, db: AsyncSession, body: AuthorWrite, actor: BlogActor) -> dict:
+        self._assert_blog_admin(actor)
+        status_value = str(body.status or "active").strip().lower() or "active"
+        if status_value not in _ALLOWED_AUTHOR_STATUS:
+            raise ApiError("Invalid status")
+        phone = _normalize_phone(body.phone)
+        email = _normalize_email(str(body.email) if body.email else None)
+        role = PartnerRole.author.value
+        if phone:
+            existing = await self._partners_repository.get_by_phone_and_role(db, phone, role)
+            if existing is not None:
+                raise AppError(
+                    status_code=409,
+                    error_code="PARTNER_ALREADY_EXISTS",
+                    message="Phone already exists for Author partner",
+                )
+        if email:
+            existing = await self._partners_repository.get_by_email(db, email)
+            if existing is not None:
+                raise AppError(
+                    status_code=409,
+                    error_code="PARTNER_ALREADY_EXISTS",
+                    message="Email already exists for a partner",
+                )
+        row = Partner(
+            name=body.name.strip(),
+            phone=phone,
+            email=email,
+            role=role,
+            status=status_value,
+        )
+        try:
+            row = await self._partners_repository.create(db, row)
+        except IntegrityError as exc:
+            raise AppError(
+                status_code=409,
+                error_code="PARTNER_ALREADY_EXISTS",
+                message="Phone or email already exists for Author partner",
+            ) from exc
+        author = await ensure_author_profile(db, row)
+        if author is None:
+            raise ApiError("Failed to create author profile")
+        return {
+            "success": True,
+            "author": {
+                "author_id": author.id,
+                "partner_id": row.partner_id,
+                "name": row.name,
+                "phone": row.phone,
+                "email": row.email,
+                "status": _enum_text(row.status) or status_value,
+            },
+        }
+
+    async def update_author(
+        self, db: AsyncSession, author_id: int, body: AuthorUpdate, actor: BlogActor
+    ) -> dict:
+        self._assert_blog_admin(actor)
+        author = await self._repository.get_author(db, author_id)
+        if author is None:
+            raise ApiError("Author not found", 404)
+        partner = await self._partners_repository.get_by_id(db, author.partner_id)
+        if partner is None or partner_role_value(partner.role) != PartnerRole.author.value:
+            raise ApiError("Author not found", 404)
+        phone = _normalize_phone(body.phone)
+        email = _normalize_email(str(body.email) if body.email else None)
+        role = PartnerRole.author.value
+        if phone:
+            existing = await self._partners_repository.get_by_phone_and_role(db, phone, role)
+            if existing is not None and existing.partner_id != partner.partner_id:
+                raise AppError(
+                    status_code=409,
+                    error_code="PARTNER_ALREADY_EXISTS",
+                    message="Phone already exists for Author partner",
+                )
+        if email:
+            existing = await self._partners_repository.get_by_email(db, email)
+            if existing is not None and existing.partner_id != partner.partner_id:
+                raise AppError(
+                    status_code=409,
+                    error_code="PARTNER_ALREADY_EXISTS",
+                    message="Email already exists for a partner",
+                )
+        partner.name = body.name.strip()
+        partner.phone = phone
+        partner.email = email
+        partner.role = role
+        try:
+            partner = await self._partners_repository.update(db, partner)
+        except IntegrityError as exc:
+            raise AppError(
+                status_code=409,
+                error_code="PARTNER_ALREADY_EXISTS",
+                message="Phone or email already exists for Author partner",
+            ) from exc
+        await ensure_author_profile(db, partner)
+        return {
+            "success": True,
+            "author": {
+                "author_id": author.id,
+                "partner_id": partner.partner_id,
+                "name": partner.name,
+                "phone": partner.phone,
+                "email": partner.email,
+                "status": _enum_text(partner.status) or "active",
+            },
+        }
+
     async def save_upload(self, upload: UploadFile) -> str:
         if upload is None or not upload.filename:
             raise ApiError("No file uploaded")
@@ -273,7 +468,7 @@ class BlogService:
         return category_id
 
     def _story(self, body: PostWrite) -> list:
-        blocks = normalize_blocks(body.content, site_url=settings.MEDIA_BASE_URL)
+        blocks = assign_heading_anchors(normalize_blocks(body.content, site_url=settings.MEDIA_BASE_URL))
         if blocks_are_empty(blocks):
             raise ApiError("Field 'content' is required")
         if story_chars(blocks) > MAX_STORY_CHARS:
@@ -351,16 +546,20 @@ class BlogService:
         tags = self._focus_keyword_tags(
             post.keywords.focus_keyword if post.keywords else None
         )
+        content = assign_heading_anchors(present_blocks(post.content))
         return {
             "id": post.id,
             "title": post.title,
             "slug": post.slug,
-            "content": present_blocks(post.content),
+            "content": content,
+            "toc": build_toc(content),
             "description": post.description,
             "thumbnail_url": post.thumbnail_url,
             "background_color": post.background_color,
             "background_image_url": post.background_image_url,
+            "header_section": post.header_section or None,
             "category_id": post.category_id,
+            "author_id": post.author_id,
             "author_name": self._author_name(author),
             "author_role": self._author_role(author),
             "author_bio": author.author_bio if author and author.author_bio else "",
@@ -374,6 +573,42 @@ class BlogService:
             "category": post.category.name if post.category else None,
         }
 
+    def _assert_blog_admin(self, actor: BlogActor) -> None:
+        if actor.is_admin:
+            return
+        raise AppError(
+            status_code=403,
+            error_code="FORBIDDEN",
+            message="You do not have permission to perform this action",
+        )
+
+    async def _resolve_post_author_id(
+        self,
+        db: AsyncSession,
+        author_id: int | None,
+        actor: BlogActor,
+        *,
+        for_create: bool,
+    ) -> int:
+        if author_id is None:
+            if for_create:
+                return actor.author.id
+            raise ApiError("Field 'author_id' is required")
+        if not actor.is_admin:
+            if author_id != actor.author.id:
+                raise AppError(
+                    status_code=403,
+                    error_code="FORBIDDEN",
+                    message="You do not have permission to perform this action",
+                )
+            return actor.author.id
+        author = await self._repository.get_author(db, int(author_id))
+        if author is None:
+            raise ApiError("Author not found", 404)
+        if not await self._is_assignable_author(db, author):
+            raise ApiError("Author must be a blog partner author or blog-permission employee")
+        return author.id
+
     def _assert_can_mutate(self, post: Post, actor: BlogActor) -> None:
         """Partner authors may change only their own posts; admin employees may change any."""
         if actor.is_admin:
@@ -386,17 +621,53 @@ class BlogService:
             message="You do not have permission to perform this action",
         )
 
+    async def _is_assignable_author(self, db: AsyncSession, author: Author) -> bool:
+        partner = author.partner
+        if partner is not None and partner_role_value(partner.role) == PartnerRole.author.value:
+            return True
+        employee = author.employee
+        if employee is None:
+            return False
+        status = _enum_text(employee.status).lower()
+        if status and status != "active":
+            return False
+        role = employee.role
+        role_value = role.value if isinstance(role, EmployeeRole) else str(role or "")
+        if role_value == EmployeeRole.admin.value:
+            return True
+        if role_value != EmployeeRole.inferior_admin.value:
+            return False
+        return await inferior_admin_task_allowed(
+            db,
+            employee.employee_id,
+            "blog",
+            "posts",
+            PermissionAction.view,
+        )
+
     def _author_name(self, author: Author | None) -> str:
-        employee = self._admin_employee(author)
+        partner = author.partner if author else None
+        if partner is not None and partner_role_value(partner.role) == PartnerRole.author.value:
+            return (partner.name or "").strip()
+        employee = author.employee if author else None
         if employee is not None:
             return (employee.name or "").strip()
-        partner = author.partner if author else None
         return (partner.name or "").strip() if partner else ""
 
     def _author_role(self, author: Author | None) -> str:
-        if self._admin_employee(author) is not None:
+        partner = author.partner if author else None
+        if partner is not None and partner_role_value(partner.role) == PartnerRole.author.value:
+            return "author"
+        employee = author.employee if author else None
+        if employee is None:
+            return "author" if author else ""
+        role = employee.role
+        value = role.value if isinstance(role, EmployeeRole) else str(role or "")
+        if value == EmployeeRole.admin.value:
             return "admin"
-        return "author" if author else ""
+        if value == EmployeeRole.inferior_admin.value:
+            return "employee"
+        return "employee"
 
     def _admin_employee(self, author: Author | None):
         employee = author.employee if author else None

@@ -9,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from modules.blog.models import Author, Category, Keyword, Post
+from modules.employee.models import Employee, EmployeeCategoryPermission, EmployeeRole
+from modules.partners.models import Partner, PartnerRole
 
 
 class BlogRepository:
@@ -23,6 +25,75 @@ class BlogRepository:
     async def get_author_by_partner(self, db: AsyncSession, partner_id: int) -> Author | None:
         result = await db.execute(select(Author).where(Author.partner_id == partner_id))
         return result.scalar_one_or_none()
+
+    async def get_author(self, db: AsyncSession, author_id: int) -> Author | None:
+        result = await db.execute(
+            select(Author)
+            .options(selectinload(Author.partner), selectinload(Author.employee))
+            .where(Author.id == author_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def list_author_partners(self, db: AsyncSession) -> list[Partner]:
+        """All partners with role author (source of dropdown names)."""
+        query = (
+            select(Partner)
+            .where(Partner.role == PartnerRole.author.value)
+            .order_by(Partner.name.asc(), Partner.partner_id.asc())
+        )
+        result = await db.execute(query)
+        return list(result.scalars().all())
+
+    async def list_blog_employees(self, db: AsyncSession) -> list[Employee]:
+        """Active admins and inferior admins with blog view or edit permission."""
+        admin_result = await db.execute(
+            select(Employee)
+            .where(
+                Employee.role == EmployeeRole.admin.value,
+                Employee.status == "active",
+            )
+            .order_by(Employee.name.asc(), Employee.employee_id.asc())
+        )
+        admins = list(admin_result.scalars().all())
+
+        inferior_result = await db.execute(
+            select(Employee)
+            .join(
+                EmployeeCategoryPermission,
+                EmployeeCategoryPermission.employee_id == Employee.employee_id,
+            )
+            .where(
+                Employee.role == EmployeeRole.inferior_admin.value,
+                Employee.status == "active",
+                EmployeeCategoryPermission.category_key == "blog",
+                or_(
+                    EmployeeCategoryPermission.can_view.is_(True),
+                    EmployeeCategoryPermission.can_edit.is_(True),
+                ),
+            )
+            .order_by(Employee.name.asc(), Employee.employee_id.asc())
+        )
+        inferiors = list(inferior_result.scalars().unique().all())
+
+        seen: set[int] = set()
+        rows: list[Employee] = []
+        for employee in [*admins, *inferiors]:
+            if employee.employee_id in seen:
+                continue
+            seen.add(employee.employee_id)
+            rows.append(employee)
+        rows.sort(key=lambda item: ((item.name or "").lower(), item.employee_id))
+        return rows
+
+    async def list_partner_authors(self, db: AsyncSession) -> list[tuple[Author, Partner]]:
+        query = (
+            select(Author, Partner)
+            .join(Partner, Author.partner_id == Partner.partner_id)
+            .where(Partner.role == PartnerRole.author.value)
+            .order_by(Partner.name.asc(), Author.id.asc())
+        )
+        result = await db.execute(query)
+        return [(row[0], row[1]) for row in result.all()]
 
     async def get_post(self, db: AsyncSession, post_id: int) -> Post | None:
         result = await db.execute(self._post_query().where(Post.id == post_id))

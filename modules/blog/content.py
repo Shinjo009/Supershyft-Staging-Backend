@@ -10,7 +10,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 from modules.blog.errors import ApiError
-from modules.blog.textutil import calc_read_time
+from modules.blog.textutil import calc_read_time, make_slug
 
 UPLOAD_PREFIX = "/blog/backend/uploads/"
 MEDIA_PREFIX = "/media/blog/"
@@ -60,6 +60,10 @@ _LINEAR_GRADIENT = re.compile(r"^linear-gradient\(\s*(-?\d+(?:\.\d+)?)deg\s*,\s*
 _GRADIENT_STOP = re.compile(r"^(#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6})(?:\s+(\d{1,3}%))?$")
 _BG_IMAGE_STYLE = re.compile(r"(?:^|;)\s*background-image\s*:\s*([^;]+)", re.I)
 SECTION_DEFAULT_BG = "#eff6ff"
+# Optional side image in a section (image beside the text).
+SECTION_IMAGE_POSITIONS = {"left", "right"}
+SECTION_IMAGE_WIDTHS = (30, 40, 50)
+SECTION_IMAGE_DEFAULT_WIDTH = 40
 MAX_BLOCKS = 200
 # Highlight colours offered by the editor (Tiptap template names -> light background).
 HIGHLIGHTS = {
@@ -85,7 +89,46 @@ _SKIP = {"script", "style"}
 _VOID = {"br", "img", "hr", "wbr", "source"}
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _TEXT_TAGS = _HEADING_TAGS | {"p", "blockquote"}
-_ALLOWED_TAGS = _TEXT_TAGS | {"ul", "ol", "table", "hr", "img", "video", "audio", "pre", "section", "a", "instagram", "faq"}
+_ALLOWED_TAGS = _TEXT_TAGS | {
+    "ul",
+    "ol",
+    "table",
+    "hr",
+    "img",
+    "video",
+    "audio",
+    "pre",
+    "section",
+    "a",
+    "instagram",
+    "faq",
+    "toc",
+    "banner",
+}
+# Table of contents block: its presence turns the contents box on.
+TOC_DEFAULT_TITLE = "Table of Contents"
+TOC_TITLE_MAX = 80
+TOC_DEPTHS = {1, 2}
+# Heading attributes used by the table of contents.
+HEADING_ANCHOR_MAX = 80
+HEADING_TOC_LABEL_MAX = 80
+_ANCHOR = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+# Promo banner block.
+BANNER_PLACEMENTS = {"top", "inline"}
+BANNER_LAYOUTS = {"strip", "card"}
+BANNER_MAX_PER_POST = 5
+BANNER_LABEL_MAX = 60
+BANNER_HEADING_MAX = 120
+BANNER_TEXT_MAX = 300
+BANNER_POINTS_MAX = 4
+BANNER_POINT_MAX = 80
+BANNER_BUTTON_TEXT_MAX = 40
+BANNER_DEFAULT_STYLE = {
+    "backgroundColor": "#0b2c2a",
+    "color": "#ffffff",
+    "buttonColor": "#cc203b",
+    "buttonTextColor": "#ffffff",
+}
 FAQ_DEFAULT_HEADING = "Frequently Asked Questions"
 FAQ_MAX_ITEMS = 50
 FAQ_HEADING_MAX = 200
@@ -199,9 +242,137 @@ def normalize_blocks(value, site_url: str | None = None) -> list[dict]:
                 if total > MAX_BLOCKS:
                     raise ApiError("Too many content blocks")
                 blocks.append(block)
+        _check_story_rules(blocks)
         return blocks
     finally:
         _upload_origin.reset(token)
+
+
+def _check_story_rules(blocks: list[dict]) -> None:
+    """Post-wide limits for the table of contents and banners."""
+    tocs = 0
+    top_banners = 0
+    banners = 0
+    for block in blocks:
+        tag = block.get("tag")
+        if tag == "section":
+            for child in block.get("content") or []:
+                if not isinstance(child, dict):
+                    continue
+                if child.get("tag") == "toc":
+                    raise ApiError("The table of contents cannot be inside a section")
+                if child.get("tag") == "banner":
+                    if _attr(child, "placement") == "top":
+                        raise ApiError("A top banner cannot be inside a section")
+                    banners += 1
+            continue
+        if tag == "toc":
+            tocs += 1
+        elif tag == "banner":
+            banners += 1
+            if _attr(block, "placement") == "top":
+                top_banners += 1
+    if tocs > 1:
+        raise ApiError("A post can have only one table of contents")
+    if top_banners > 1:
+        raise ApiError("A post can have only one top banner")
+    if banners > BANNER_MAX_PER_POST:
+        raise ApiError(f"A post can have at most {BANNER_MAX_PER_POST} banners")
+
+
+def heading_anchor_source(text: str) -> str:
+    """Slug used as a heading's link name when none is stored yet."""
+    slug = make_slug(text or "")[:HEADING_ANCHOR_MAX].strip("-")
+    return slug or "section"
+
+
+def assign_heading_anchors(blocks: list) -> list:
+    """Give every heading a unique `anchor`, keeping anchors that are already stored.
+
+    Runs on save and on read, so posts saved before anchors existed get the
+    same link names every time.
+    """
+    used: set[str] = set()
+
+    def unique(base: str) -> str:
+        candidate = base
+        index = 2
+        while candidate in used:
+            suffix = f"-{index}"
+            candidate = base[: HEADING_ANCHOR_MAX - len(suffix)].rstrip("-") + suffix
+            index += 1
+        used.add(candidate)
+        return candidate
+
+    def visit(items: list) -> list:
+        out = []
+        for block in items or []:
+            if not isinstance(block, dict):
+                out.append(block)
+                continue
+            tag = str(block.get("tag") or "").strip().lower()
+            if tag == "section":
+                copy = dict(block)
+                copy["content"] = visit(block.get("content") or [])
+                out.append(copy)
+                continue
+            if tag in _HEADING_TAGS:
+                copy = dict(block)
+                attrs = dict(_block_attrs(block))
+                stored = _clean_anchor(attrs.get("anchor"))
+                attrs["anchor"] = unique(stored or heading_anchor_source(_cell_text(block)))
+                copy["attributes"] = attrs
+                out.append(copy)
+                continue
+            out.append(block)
+        return out
+
+    return visit(blocks)
+
+
+def toc_level(tag: str) -> int | None:
+    """H1 and H2 are main headings (the article shows H1 as H2); H3 is a sub-heading."""
+    if tag in {"h1", "h2"}:
+        return 1
+    if tag == "h3":
+        return 2
+    return None
+
+
+def build_toc(blocks: list) -> list[dict]:
+    """Contents entries for a post; empty when the post has no `toc` block."""
+    toc_block = next(
+        (block for block in blocks or [] if isinstance(block, dict) and block.get("tag") == "toc"),
+        None,
+    )
+    if toc_block is None:
+        return []
+    depth = _toc_depth(_block_attrs(toc_block).get("depth"), strict=False)
+    entries: list[dict] = []
+
+    def visit(items: list) -> None:
+        for block in items or []:
+            if not isinstance(block, dict):
+                continue
+            tag = str(block.get("tag") or "").strip().lower()
+            if tag == "section":
+                visit(block.get("content") or [])
+                continue
+            level = toc_level(tag)
+            if level is None or level > depth:
+                continue
+            attrs = _block_attrs(block)
+            if attrs.get("tocHidden") is True:
+                continue
+            anchor = _clean_anchor(attrs.get("anchor"))
+            text = _cell_text(block).strip()
+            label = str(attrs.get("tocLabel") or "").strip() or text
+            if not anchor or not label:
+                continue
+            entries.append({"id": anchor, "label": label, "level": level})
+
+    visit(blocks)
+    return entries
 
 
 def blocks_are_empty(blocks: list) -> bool:
@@ -492,6 +663,74 @@ def _section_bg_from(block: dict):
     return None
 
 
+def _section_attributes(block: dict, *, strict: bool, check_media: bool) -> dict:
+    """Section background plus an optional side image (src, alt, side, width %)."""
+    attrs: dict = {
+        "style": {"backgroundColor": _section_background_color(_section_bg_from(block), strict=strict)}
+    }
+    raw = _block_attrs(block)
+    full_width = raw.get("fullWidth")
+    if full_width is True:
+        attrs["fullWidth"] = True
+    elif strict and full_width not in (None, False):
+        raise ApiError("Section fullWidth must be true or false")
+    image = raw.get("image") if isinstance(raw.get("image"), dict) else {}
+    src = str(image.get("src") or "").strip()
+    if not src:
+        return attrs
+    if check_media:
+        src = _optional_media(src, "image")
+    position = str(raw.get("imagePosition") or "left").strip().lower()
+    if position not in SECTION_IMAGE_POSITIONS:
+        if strict:
+            raise ApiError("Section image side must be left or right")
+        position = "left"
+    try:
+        width = int(raw.get("imageWidth") or SECTION_IMAGE_DEFAULT_WIDTH)
+    except (TypeError, ValueError):
+        width = 0
+    if width not in SECTION_IMAGE_WIDTHS:
+        if strict:
+            raise ApiError("Section image width must be 30, 40 or 50 percent")
+        width = SECTION_IMAGE_DEFAULT_WIDTH
+    attrs["image"] = {"src": src, "alt": _alt(image.get("alt"))}
+    attrs["imagePosition"] = position
+    attrs["imageWidth"] = width
+    return attrs
+
+
+def normalize_header_section(value, site_url: str | None = None) -> dict | None:
+    """Title area settings: background (any colour or gradient), an optional side image
+    and an optional CTA button (same shape and rules as a CTA content block).
+
+    Uses the section rules, so the image must be an upload or an https link.
+    Returns None when the title area is turned off.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ApiError("Title section must be an object")
+    if not value:
+        return None
+    style = value.get("style") if isinstance(value.get("style"), dict) else {}
+    if not str(style.get("backgroundColor") or "").strip():
+        raise ApiError("Title section needs a background color")
+    block = {
+        "tag": "section",
+        "attributes": {key: value.get(key) for key in ("style", "image", "imagePosition", "imageWidth")},
+        "content": [{"tag": "p", "text": "title", "marks": []}],
+    }
+    [shaped] = normalize_blocks([block], site_url=site_url)
+    attrs = dict(shaped["attributes"])
+    attrs.pop("fullWidth", None)
+    cta = value.get("cta")
+    if cta:
+        if not isinstance(cta, dict):
+            raise ApiError("Title section button must be an object")
+        attrs["cta"] = _validate_cta(cta)
+    return attrs
+
+
 def _text_align_from(block: dict) -> str | None:
     return _align(_block_style(block).get("textAlign"))
 
@@ -541,11 +780,7 @@ def _shape_block(item: dict, strict: bool = False):
             return None
         return {
             "tag": "section",
-            "attributes": {
-                "style": {
-                    "backgroundColor": _section_background_color(_section_bg_from(item), strict=strict),
-                }
-            },
+            "attributes": _section_attributes(item, strict=strict, check_media=False),
             "content": children,
         }
     if tag in _TEXT_TAGS:
@@ -609,7 +844,157 @@ def _shape_block(item: dict, strict: bool = False):
         return _shape_faq(item, strict=strict)
     if tag == "a":
         return _shape_cta(item, strict=strict)
+    if tag == "toc":
+        return _toc_block(item, strict=strict)
+    if tag == "banner":
+        return _banner_block(item, strict=strict, check_media=False)
     return None
+
+
+def _toc_depth(value, *, strict: bool) -> int:
+    if value is None or value == "":
+        return 1
+    try:
+        depth = int(value)
+    except (TypeError, ValueError):
+        depth = 0
+    if depth not in TOC_DEPTHS:
+        if strict:
+            raise ApiError("Table of contents depth must be 1 or 2")
+        return 1
+    return depth
+
+
+def _toc_block(item: dict, *, strict: bool) -> dict:
+    title = _cell_text(item).strip() or TOC_DEFAULT_TITLE
+    if len(title) > TOC_TITLE_MAX:
+        if strict:
+            raise ApiError("Table of contents title is too long")
+        title = title[:TOC_TITLE_MAX]
+    depth = _toc_depth(_block_attrs(item).get("depth"), strict=strict)
+    return {"tag": "toc", "text": title, "attributes": {"depth": depth}}
+
+
+def _clean_anchor(value) -> str | None:
+    text = str(value or "").strip().lower()
+    if not text or len(text) > HEADING_ANCHOR_MAX or not _ANCHOR.fullmatch(text):
+        return None
+    return text
+
+
+def _heading_meta(block: dict, *, strict: bool) -> dict:
+    """Table-of-contents attributes kept on headings."""
+    attrs = _block_attrs(block)
+    meta: dict = {}
+    raw_anchor = attrs.get("anchor")
+    if raw_anchor not in (None, ""):
+        anchor = _clean_anchor(raw_anchor)
+        if anchor is None and strict:
+            raise ApiError(
+                "Heading link name must use lowercase letters, numbers, and dashes (max 80)"
+            )
+        if anchor:
+            meta["anchor"] = anchor
+    label = str(attrs.get("tocLabel") or "").strip()
+    if label:
+        if len(label) > HEADING_TOC_LABEL_MAX:
+            if strict:
+                raise ApiError("Contents label is too long")
+            label = label[:HEADING_TOC_LABEL_MAX]
+        meta["tocLabel"] = label
+    if attrs.get("tocHidden") is True:
+        meta["tocHidden"] = True
+    return meta
+
+
+def _banner_text(value, limit: int, message: str, *, strict: bool) -> str:
+    text = str(value or "").strip()
+    if len(text) > limit:
+        if strict:
+            raise ApiError(message)
+        text = text[:limit]
+    return text
+
+
+def _banner_color(value, key: str, *, strict: bool) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return BANNER_DEFAULT_STYLE[key]
+    color = normalize_hex(text)
+    if color:
+        return color
+    if strict:
+        raise ApiError("Banner colors must be hex colors like #rgb or #rrggbb")
+    return BANNER_DEFAULT_STYLE[key]
+
+
+def _banner_block(item: dict, *, strict: bool, check_media: bool) -> dict | None:
+    """Promo banner: label, heading, text, up to 4 points, optional image and button."""
+    attrs = _block_attrs(item)
+    placement = str(attrs.get("placement") or "inline").strip().lower()
+    if placement not in BANNER_PLACEMENTS:
+        if strict:
+            raise ApiError("Banner placement must be top or inline")
+        placement = "inline"
+    layout = str(attrs.get("layout") or "strip").strip().lower()
+    if layout not in BANNER_LAYOUTS:
+        if strict:
+            raise ApiError("Banner layout must be strip or card")
+        layout = "strip"
+
+    heading = _banner_text(attrs.get("heading"), BANNER_HEADING_MAX, "Banner heading is too long", strict=strict)
+    if not heading:
+        if strict:
+            raise ApiError("A banner needs a heading")
+        return None
+    label = _banner_text(attrs.get("label"), BANNER_LABEL_MAX, "Banner label is too long", strict=strict)
+    text = _banner_text(attrs.get("text"), BANNER_TEXT_MAX, "Banner text is too long", strict=strict)
+
+    raw_points = attrs.get("points") or []
+    if not isinstance(raw_points, list):
+        if strict:
+            raise ApiError("Banner points must be a list")
+        raw_points = []
+    points = [
+        _banner_text(point, BANNER_POINT_MAX, "A banner point is too long", strict=strict)
+        for point in raw_points
+        if str(point or "").strip()
+    ]
+    if len(points) > BANNER_POINTS_MAX:
+        if strict:
+            raise ApiError(f"A banner can have at most {BANNER_POINTS_MAX} points")
+        points = points[:BANNER_POINTS_MAX]
+
+    result_attrs: dict = {"placement": placement, "layout": layout, "heading": heading}
+    if label:
+        result_attrs["label"] = label
+    if text:
+        result_attrs["text"] = text
+    if points:
+        result_attrs["points"] = points
+
+    image = attrs.get("image") if isinstance(attrs.get("image"), dict) else {}
+    src = str(image.get("src") or "").strip()
+    if src:
+        if check_media:
+            src = _optional_media(src, "image")
+        result_attrs["image"] = {"src": src, "alt": _alt(image.get("alt"))}
+
+    button = attrs.get("button") if isinstance(attrs.get("button"), dict) else {}
+    button_text = _banner_text(
+        button.get("text"), BANNER_BUTTON_TEXT_MAX, "Banner button text is too long", strict=strict
+    )
+    button_href = _link_href(button.get("href"), strict=strict) if str(button.get("href") or "").strip() else None
+    if button_text and button_href:
+        result_attrs["button"] = {"text": button_text, "href": button_href}
+    elif strict and (button_text or button_href):
+        raise ApiError("A banner button needs both text and a link")
+
+    style = attrs.get("style") if isinstance(attrs.get("style"), dict) else {}
+    result_attrs["style"] = {
+        key: _banner_color(style.get(key), key, strict=strict) for key in BANNER_DEFAULT_STYLE
+    }
+    return {"tag": "banner", "attributes": result_attrs}
 
 
 def _shape_instagram(item: dict, strict: bool = False) -> dict | None:
@@ -767,11 +1152,7 @@ def _validate(block: dict) -> dict:
             raise ApiError("Sections cannot be nested")
         return {
             "tag": "section",
-            "attributes": {
-                "style": {
-                    "backgroundColor": _section_background_color(_section_bg_from(block), strict=True),
-                }
-            },
+            "attributes": _section_attributes(block, strict=True, check_media=True),
             "content": children,
         }
     if tag in _TEXT_TAGS:
@@ -827,6 +1208,13 @@ def _validate(block: dict) -> dict:
         return _validate_faq(block)
     if tag == "a":
         return _validate_cta(block)
+    if tag == "toc":
+        return _toc_block(block, strict=True)
+    if tag == "banner":
+        banner = _banner_block(block, strict=True, check_media=True)
+        if banner is None:
+            raise ApiError("A banner needs a heading")
+        return banner
     raise ApiError("Unknown content block")
 
 
@@ -1042,8 +1430,7 @@ def present_blocks(blocks) -> list:
             copy = _strip_legacy(block)
             copy["tag"] = "section"
             copy["content"] = present_blocks(block.get("content") or [])
-            color = _section_background_color(_section_bg_from(block))
-            copy["attributes"] = {"style": {"backgroundColor": color}}
+            copy["attributes"] = _section_attributes(block, strict=False, check_media=False)
             shown.append(copy)
             continue
         if tag in {"ul", "ol"}:
@@ -1083,8 +1470,8 @@ def present_blocks(blocks) -> list:
                 copy["marks"] = list(block.get("marks") or [])
                 align = _text_align_from(block)
                 if align:
-                    copy["attributes"] = {"style": {"textAlign": align}}
-                elif "attributes" in copy and tag != "pre":
+                    attrs = {"style": {"textAlign": align}}
+                else:
                     attrs = dict(copy.get("attributes") or {})
                     style = dict(attrs.get("style") or {})
                     style.pop("textAlign", None)
@@ -1092,10 +1479,14 @@ def present_blocks(blocks) -> list:
                         attrs["style"] = style
                     else:
                         attrs.pop("style", None)
-                    if attrs:
-                        copy["attributes"] = attrs
-                    else:
-                        copy.pop("attributes", None)
+                for key in ("anchor", "tocLabel", "tocHidden"):
+                    attrs.pop(key, None)
+                if tag in _HEADING_TAGS:
+                    attrs.update(_heading_meta(block, strict=False))
+                if attrs:
+                    copy["attributes"] = attrs
+                else:
+                    copy.pop("attributes", None)
             shown.append(copy)
             continue
         if tag == "faq":
@@ -1127,6 +1518,14 @@ def present_blocks(blocks) -> list:
             if align:
                 copy["alignment"] = align
             shown.append(copy)
+            continue
+        if tag == "toc":
+            shown.append(_toc_block(block, strict=False))
+            continue
+        if tag == "banner":
+            banner = _banner_block(block, strict=False, check_media=False)
+            if banner is not None:
+                shown.append(banner)
             continue
         # hr / img / video / audio / instagram
         copy = _strip_legacy(block)
@@ -1166,9 +1565,23 @@ def _render_block(block: dict) -> str:
                 inner.append(rendered)
         if not inner:
             return ""
-        color = escape(_section_background_color(_section_bg_from(block)), quote=True)
+        attrs = _section_attributes(block, strict=False, check_media=False)
+        color = escape(attrs["style"]["backgroundColor"], quote=True)
         style = f"background-image:{color}" if is_gradient_paint(color) else f"background-color:{color}"
-        return f'<div data-type="section" data-background-color="{color}" style="{style}">{"".join(inner)}</div>'
+        image = attrs.get("image")
+        full = ' data-full-width="true"' if attrs.get("fullWidth") else ""
+        if not image:
+            return f'<div data-type="section" data-background-color="{color}"{full} style="{style}">{"".join(inner)}</div>'
+        url = escape(image["src"], quote=True)
+        alt = escape(image["alt"], quote=True)
+        side = attrs["imagePosition"]
+        width = attrs["imageWidth"]
+        return (
+            f'<div data-type="section" data-background-color="{color}" data-image-position="{side}"'
+            f' data-image-width="{width}"{full} style="{style}">'
+            f'<figure class="story-section-media"><img src="{url}" alt="{alt}"/></figure>'
+            f'<div class="story-section-body">{"".join(inner)}</div></div>'
+        )
     if tag in _HEADING_TAGS or tag == "p":
         html = _inline(block, block.get("marks"))
         return f"<{tag}{_align_attr(block)}>{html}</{tag}>" if html else ""
@@ -1447,10 +1860,21 @@ def _shape_text(tag: str, item: dict, strict: bool) -> dict | None:
     if not text:
         return None
     block: dict = {"tag": tag, "text": text, "marks": marks}
-    align = _text_align_from(item)
-    if align:
-        block["attributes"] = {"style": {"textAlign": align}}
+    attributes = _text_attributes(tag, item, strict=strict)
+    if attributes:
+        block["attributes"] = attributes
     return block
+
+
+def _text_attributes(tag: str, block: dict, *, strict: bool) -> dict:
+    """Alignment for text blocks, plus table-of-contents settings for headings."""
+    attributes: dict = {}
+    align = _text_align_from(block)
+    if align:
+        attributes["style"] = {"textAlign": align}
+    if tag in _HEADING_TAGS:
+        attributes.update(_heading_meta(block, strict=strict))
+    return attributes
 
 
 def _shape_cell(value, strict: bool) -> dict:
@@ -1502,9 +1926,9 @@ def _pack_text(tag: str, block: dict, limit: int, message: str) -> dict:
     text = _limit(_cell_text(block), limit, message)
     marks = _normalize_marks(block.get("marks") or [], len(text), True)
     result = {"tag": tag, "text": text, "marks": marks}
-    align = _text_align_from(block)
-    if align:
-        result["attributes"] = {"style": {"textAlign": align}}
+    attributes = _text_attributes(tag, block, strict=True)
+    if attributes:
+        result["attributes"] = attributes
     return result
 
 

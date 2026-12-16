@@ -385,3 +385,138 @@ async def test_author_partner_cannot_access_admin_employee_surfaces(async_client
     for path in ("/partners", "/employees", "/engagements"):
         response = await async_client.get(path, headers=headers)
         assert response.status_code in {401, 403}, f"{path} returned {response.status_code}"
+
+
+@pytest.mark.asyncio
+async def test_blog_authors_crud_and_post_author_selection(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=8300, role="admin", name="Admin Writer")
+    await seed_inferior_admin(
+        test_db_session,
+        employee_id=8301,
+        role=EmployeeRole.inferior_admin,
+        grants={"blog": (True, True)},
+    )
+    await seed_inferior_admin(
+        test_db_session,
+        employee_id=8302,
+        role=EmployeeRole.inferior_admin,
+        grants={"users": (True, True)},
+    )
+    seeded_partner = await seed_partner(
+        test_db_session,
+        partner_id=8303,
+        role="author",
+        phone="8303000001",
+        name="Existing Partner Author",
+    )
+    test_db_session.add(Author(partner_id=seeded_partner.partner_id))
+    await test_db_session.commit()
+
+    admin_headers = employee_auth_header(8300)
+    blog_ia_headers = employee_auth_header(8301)
+    no_blog_headers = employee_auth_header(8302)
+    partner_headers = partner_auth_header(seeded_partner.partner_id)
+
+    denied = await async_client.get("/blog/authors", headers=partner_headers)
+    assert denied.status_code == 403
+
+    denied_ia = await async_client.get("/blog/authors", headers=no_blog_headers)
+    assert denied_ia.status_code == 403
+
+    created = await async_client.post(
+        "/blog/authors",
+        headers=blog_ia_headers,
+        json={
+            "name": "Dashboard Author",
+            "phone": "8301000099",
+            "email": "dash.author@test.example",
+            "status": "active",
+        },
+    )
+    assert created.status_code == 201, created.text
+    created_author = created.json()["data"]["author"]
+    assert created_author["name"] == "Dashboard Author"
+    assert created_author["author_id"] > 0
+
+    renamed = await async_client.put(
+        f"/blog/authors/{created_author['author_id']}",
+        headers=blog_ia_headers,
+        json={
+            "name": "Renamed Dashboard Author",
+            "phone": "8301000099",
+            "email": "dash.author@test.example",
+        },
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["data"]["author"]["name"] == "Renamed Dashboard Author"
+
+    listed = await async_client.get("/blog/authors", headers=admin_headers)
+    assert listed.status_code == 200, listed.text
+    authors = listed.json()["data"]["authors"]
+    by_id = {row["author_id"]: row for row in authors}
+    assert created_author["author_id"] in by_id
+    assert by_id[created_author["author_id"]]["source"] == "partner"
+
+    employee_rows = [row for row in authors if row.get("source") == "employee"]
+    employee_names = {row["name"] for row in employee_rows}
+    assert "Admin Writer" in employee_names
+    assert any(row["partner_id"] == 8301 for row in employee_rows)
+    assert all(row["partner_id"] != 8302 for row in employee_rows)
+
+    partner_author_id = next(
+        row["author_id"]
+        for row in authors
+        if row.get("source") == "partner" and row["partner_id"] == seeded_partner.partner_id
+    )
+    employee_author_id = next(
+        row["author_id"] for row in employee_rows if row["partner_id"] == 8301
+    )
+
+    category_id = await _create_category(async_client, admin_headers, name="AuthorPick")
+
+    partner_post = await async_client.post(
+        "/blog/posts",
+        headers=admin_headers,
+        json={
+            **_paragraph_post(category_id, title="Attributed to partner", status="draft"),
+            "author_id": partner_author_id,
+        },
+    )
+    assert partner_post.status_code == 201, partner_post.text
+    partner_post_id = partner_post.json()["data"]["id"]
+
+    partner_detail = await async_client.get(
+        f"/blog/posts/{partner_post_id}", headers=admin_headers
+    )
+    assert partner_detail.status_code == 200
+    assert partner_detail.json()["data"]["post"]["author_id"] == partner_author_id
+    assert partner_detail.json()["data"]["post"]["author_name"] == "Existing Partner Author"
+
+    employee_post = await async_client.post(
+        "/blog/posts",
+        headers=admin_headers,
+        json={
+            **_paragraph_post(category_id, title="Attributed to employee", status="draft"),
+            "author_id": employee_author_id,
+        },
+    )
+    assert employee_post.status_code == 201, employee_post.text
+    employee_post_id = employee_post.json()["data"]["id"]
+
+    employee_detail = await async_client.get(
+        f"/blog/posts/{employee_post_id}", headers=admin_headers
+    )
+    assert employee_detail.status_code == 200
+    assert employee_detail.json()["data"]["post"]["author_id"] == employee_author_id
+
+    reassigned = await async_client.put(
+        f"/blog/posts/{employee_post_id}",
+        headers=blog_ia_headers,
+        json={
+            **_paragraph_post(category_id, title="Reassigned to partner", status="draft"),
+            "author_id": partner_author_id,
+        },
+    )
+    assert reassigned.status_code == 200, reassigned.text
+    after = await async_client.get(f"/blog/posts/{employee_post_id}", headers=admin_headers)
+    assert after.json()["data"]["post"]["author_id"] == partner_author_id
